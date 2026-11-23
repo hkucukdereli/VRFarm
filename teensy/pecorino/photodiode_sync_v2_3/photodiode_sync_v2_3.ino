@@ -94,9 +94,9 @@ const float BASELINE_FALL_TC_S = 0.05f;
 const float BASELINE_RISE_TC_S = 4.0f;
 const float PEAK_RISE_TC_S     = 0.01f;
 const float PEAK_FALL_TC_S     = 2.0f;
-const float START_FRAC  = 0.60f;
+const float START_FRAC  = 0.50f;
 const float END_FRAC    = 0.30f;
-const float MIN_PULSE_V = 0.15f;   // morbier: flashes 0.34 V above floor, black-level red segments 0.07 V
+const float MIN_PULSE_V = 0.80f;   // morbier: flashes 0.34 V above floor, black-level red segments 0.07 V
 
 // ── Filters ──────────────────────────────────────────────────────────────────
 const uint32_t STEADY_US  = 150;

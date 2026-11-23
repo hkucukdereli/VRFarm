@@ -94,9 +94,9 @@ const float BASELINE_FALL_TC_S = 0.05f;
 const float BASELINE_RISE_TC_S = 4.0f;
 const float PEAK_RISE_TC_S     = 0.01f;
 const float PEAK_FALL_TC_S     = 2.0f;
-const float START_FRAC  = 0.60f;
+const float START_FRAC  = 0.50f;
 const float END_FRAC    = 0.30f;
-const float MIN_PULSE_V = 0.10f;   // morbier 2026-11-16, sync_brightness 1.0: flash tops 0.189-0.197 V on a 0.04 V floor, black-level red segments <= 0.093 V; start threshold ~0.14 V sits midway (raw capture ~/pd_bench_20261116)
+const float MIN_PULSE_V = 0.80f;   // morbier 2026-11-16, sync_brightness 1.0: flash tops 0.189-0.197 V on a 0.04 V floor, black-level red segments <= 0.093 V; start threshold ~0.14 V sits midway (raw capture ~/pd_bench_20261116)
 
 // ── Filters ──────────────────────────────────────────────────────────────────
 const uint32_t STEADY_US  = 150;

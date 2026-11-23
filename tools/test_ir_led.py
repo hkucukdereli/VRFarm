@@ -794,12 +794,22 @@ def test_pi_api(api: PiApi):
     rig = {"pis": [{"name": "t-leader", "ip": "127.0.0.1", "role": "leader", "devices": ["ir_led"]}],
            "devices": {"ir_led": {"type": "ir_led", "enabled": True, "i2c_address": "0x60", "i2c_bus": 1,
                                   "intensity_pct": 60}}}
-    rs = types.SimpleNamespace(config=rig, phase="connected", pis=rig["pis"], api_port=api.port)
+    rs = types.SimpleNamespace(config=rig, phase="connected", pis=rig["pis"], api_port=api.port,
+                               ir_led_override=None, task_config=None)
     e1 = _ir_led_preview(rs, True)
     d1 = chip()["dac"]
     e2 = _ir_led_preview(rs, False)
     check(e1 is None and d1 == 2110 and e2 is None and chip()["dac"] == 0,
           "controller preview helper: on at the rig's 60 % (2110), off again")
+    rs.task_config = {"devices": {"ir_led": {"intensity_pct": 80}}}
+    e1 = _ir_led_preview(rs, True)
+    d1 = chip()["dac"]
+    rs.ir_led_override = 35.0
+    e2 = _ir_led_preview(rs, True)
+    d2 = chip()["dac"]
+    rs.task_config = rs.ir_led_override = None
+    check(e1 is None and d1 == 2606 and e2 is None and d2 == 1489 and _ir_led_preview(rs, False) is None,
+          "with an experiment that sets 80 %: 2606; with the Experiment tab's field at 35 %: 1489")
     m = log_mark()
     rs.phase = "running"
     e1, e2 = _ir_led_preview(rs, True), _ir_led_preview(rs, False)
@@ -1106,6 +1116,36 @@ def test_controller(api: PiApi):
     (rdir / f"{RIG}.yaml").write_text(yaml.safe_dump({
         "name": RIG, "network": {"api_port": api.port, "command_port": free_port(), "event_port": free_port()},
         "pis": pis, "devices": devs, "data": {"leader_dir": str(T / "data")}}))
+    # a scratch experiments folder: Save Experiment and Deploy write the task YAML
+    edir = T / "experiments"
+    edir.mkdir()
+    TASK = "irtask"
+    (edir / f"{TASK}.yaml").write_text(yaml.safe_dump({
+        "task_name": TASK,
+        "devices": {"photodiode": {"heartbeat_period_s": 5}, "ir_led": {"on_during_session": True}}},
+        sort_keys=False))
+
+    # which value wins: the Experiment tab's fields, the experiment YAML, the rig YAML
+    from controller.experiment import _cam_exposure, _ir_led_pct
+    rs = types.SimpleNamespace(camera_override={}, ir_led_override=None, task_config=None)
+    rig_cam = {"auto_exposure": False, "exposure_ms": 5, "gain": 2}
+    check(_cam_exposure(rs, {}) == {"auto_exposure": True, "exposure_ms": 10, "gain": 1.0}
+          and _cam_exposure(rs, rig_cam) == rig_cam and _ir_led_pct(rs, {}) == 50.0
+          and _ir_led_pct(rs, {"intensity_pct": 60}) == 60.0,
+          "no experiment, nothing set by hand: the rig YAML's camera and IR LED values, else the defaults")
+    rs.task_config = {"devices": {"camera": {"exposure_ms": 8, "gain": None}, "ir_led": {"intensity_pct": 70}}}
+    check(_cam_exposure(rs, rig_cam) == {"auto_exposure": False, "exposure_ms": 8, "gain": 2}
+          and _ir_led_pct(rs, {"intensity_pct": 60}) == 70.0,
+          "the experiment YAML's values come before the rig's, key by key (an empty key falls through)")
+    rs.camera_override, rs.ir_led_override = {"exposure_ms": 3, "auto_exposure": True}, 20.0
+    check(_cam_exposure(rs, rig_cam) == {"auto_exposure": True, "exposure_ms": 3, "gain": 2}
+          and _ir_led_pct(rs, {"intensity_pct": 60}) == 20.0,
+          "preview: the Experiment tab's fields come first")
+    check(_cam_exposure(rs, rig_cam, for_session=True) == {"auto_exposure": True, "exposure_ms": 8, "gain": 2},
+          "session: the deployed experiment's values come first, the fields fill what it lacks")
+    rs.ir_led_override, rs.task_config = None, {"devices": {"ir_led": {"intensity_pct": 250}, "camera": None}}
+    check(_ir_led_pct(rs, {}) == 100.0 and _cam_exposure(rs, None, for_session=True)["exposure_ms"] == 3,
+          "an out-of-range IR value is clamped; an empty `camera:` block is no block")
 
     procs, logs = [], []
 
@@ -1129,7 +1169,7 @@ def test_controller(api: PiApi):
             spawn("mock_cam", [PY, "tools/mock_pi.py"], API_HOST=cam_ip, API_PORT=str(api.port),
                   CMD_PORT=str(free_port()), EVENT_PORT=str(free_port()), MOCK_RIG=RIG)
         spawn("controller", [PY, "controller/app.py", "--port", str(ui_port), "--no-browser",
-                             "--rigs-dir", str(rdir)],
+                             "--rigs-dir", str(rdir), "--experiments-dir", str(edir)],
               VRFARM_SETTINGS=str(T / "ctl.yaml"), VRFARM_DATA_DIR=str(T / "ctl_data"))
         up = wait_http(base + "/api/rigs") and (not cam_ip or wait_http(f"http://{cam_ip}:{api.port}/api/status"))
         if not check(bool(up), "scratch controller" + (" and the camera's mock Pi" if cam_ip else "") + " started"):
@@ -1176,7 +1216,9 @@ def test_controller(api: PiApi):
         c2, t2 = http_text(f"{base}/experiment/{RIG}")
         check(c1 == 200 and "/api/monitor_ir_led" in t1 and "renderIrLedControls" in t1
               and "_camIrLedRowHtml" in t1 and 'class="live-num"' in t1
-              and c2 == 200 and "ir_led_error" in t2 and "case 'ir_led'" in t2,
+              and c2 == 200 and "ir_led_error" in t2 and "case 'ir_led'" in t2
+              and 'id="ir-pct-range"' in t2 and "/ir_led_level" in t2 and "_seedCamFields(true)" in t2
+              and "_collectTaskDevices()" in t2,
               "the Setup and Experiment pages render with the IR LED code")
 
         # Experiment tab: the camera preview lights the LED
@@ -1202,6 +1244,101 @@ def test_controller(api: PiApi):
               "after a pi_api restart (device gone) the preview opens the LED again and lights it")
         c, r = rig("/camera_stop")
         check(chip()["dac"] == 0, "and switches it off")
+
+        # Experiment tab: the camera card's IR LED and exposure fields
+        def cam_calls(endpoint):
+            """What the camera's mock Pi was sent on this endpoint since the last look."""
+            c, r = http("GET", f"http://{cam_ip}:{api.port}/api/_calls?clear=1")
+            return [x.get("json") for x in r.get("calls", []) if x.get("endpoint") == endpoint]
+
+        def task_on_disk():
+            return yaml.safe_load((edir / f"{TASK}.yaml").read_text())
+
+        c, t = http_text(f"{base}/experiment/{RIG}")
+        c2, r2 = rig("/load_task", {"task": TASK})
+        check(f'value="{TASK}"' in t and c2 == 200
+              and ((r2.get("task") or {}).get("devices") or {}).get("ir_led") == {"on_during_session": True},
+              "--experiments-dir: the scratch experiment is listed and loads")
+        c, r = rig("/ir_led_level", {"intensity_pct": 80})
+        check(c == 200 and r.get("ok") and r.get("stored") == 80 and "warn" not in r and chip()["dac"] == 0,
+              "IR level with the preview off: kept, the LED stays off (" + str((r.get("state") or {}).get("message")) + ")")
+        cam_calls("")
+        c, r = rig("/camera_start")
+        sent = cam_calls("camera_preview_start")
+        check(c == 200 and "ir_led_error" not in r and chip()["dac"] == 2606,
+              "the preview lights the LED at the field's 80 % (2606), not the rig's 60 %")
+        check(len(sent) == 1 and sent[0].get("auto_exposure") is True and sent[0].get("exposure_ms") == 10
+              and sent[0].get("gain") == 1.0, "camera with nothing set anywhere: auto exposure, 10 ms, gain 1")
+        c, r = rig("/ir_led_level", {"intensity_pct": 35})
+        check(c == 200 and r.get("ok") and chip()["dac"] == 1489 and "LED ON" in str((r.get("state") or {}).get("message")),
+              "IR level while the preview runs: the LED follows at once, 35 % (1489)")
+        bad = [rig("/ir_led_level", b) for b in ({"intensity_pct": "x"}, {"intensity_pct": 101},
+                                                 {"intensity_pct": -1}, {"intensity_pct": None}, {})]
+        check(all(c == 400 and not r.get("ok") for c, r in bad) and chip()["dac"] == 1489,
+              "IR level: text, 101, -1, null and no value are refused (400), the LED keeps its level")
+        rig("/camera_stop")
+        c, r = rig("/camera_start")
+        check(chip()["dac"] == 1489, "the level is remembered for the next preview")
+        rig("/camera_stop")
+        api.stop()
+        api.start()
+        c, r = rig("/ir_led_level", {"intensity_pct": 80})
+        check(c == 200 and r.get("ok") and r.get("stored") == 80 and "warn" not in r
+              and "next preview" in str(r.get("note")) and chip()["dac"] == 0,
+              "IR level after a pi_api restart (nothing open on the Pi): kept, a note, no warning")
+        rig("/camera_start")
+        set_flags(absent=True)
+        c, r = rig("/ir_led_level", {"intensity_pct": 70})
+        set_flags()
+        check(c == 200 and r.get("ok") and r.get("stored") == 70 and "Remote I/O" in str(r.get("warn")),
+              "IR level when the lit board stops answering: kept, the answer carries a warning ("
+              + str(r.get("warn"))[:60] + ")")
+        rig("/camera_stop")
+
+        # ... written to the experiment YAML (what the page's Deploy and Save Experiment send)
+        devs_sent = {"camera": {"auto_exposure": False, "exposure_ms": 4.5, "gain": 3.0},
+                     "ir_led": {"on_during_session": True, "intensity_pct": 90},
+                     "photodiode": {"heartbeat_period_s": 5}}
+        c, r = rig("/update_task", {"devices": devs_sent})
+        c2, r2 = rig("/save_task")
+        check(c == 200 and c2 == 200 and task_on_disk().get("devices") == devs_sent,
+              "Save Experiment: devices.camera and devices.ir_led.intensity_pct in the YAML, "
+              "on_during_session and devices.photodiode kept")
+        from devices.ir_led import IRLed
+        led = IRLed()
+        try:
+            led.init(rig_config=devs["ir_led"], task_params=task_on_disk()["devices"]["ir_led"])
+            eng_pct = led.intensity_pct
+        finally:
+            led.close()
+        check(eng_pct == 90, "the engine's device takes the saved experiment's 90 %, not the rig's 60 %")
+
+        # Connect drops what was set by hand; the experiment's values then lead
+        c, r = rig("/load_rig")
+        cam_calls("")
+        c, r = rig("/camera_start")
+        sent = cam_calls("camera_preview_start")
+        check(chip()["dac"] == 2854 and len(sent) == 1
+              and {k: sent[0].get(k) for k in devs_sent["camera"]} == devs_sent["camera"],
+              "after Connect the preview takes the experiment's values: LED 90 % (2854), exposure 4.5 ms, gain 3")
+        c, r = rig("/camera_controls", {"auto_exposure": False, "exposure_ms": 7, "gain": 2})
+        live = cam_calls("camera_controls")
+        rig("/camera_stop")
+        rig("/camera_start")
+        sent = cam_calls("camera_preview_start")
+        check(c == 200 and r.get("ok") and live == [{"auto_exposure": False, "exposure_ms": 7, "gain": 2}]
+              and len(sent) == 1 and sent[0].get("exposure_ms") == 7 and sent[0].get("gain") == 2,
+              "an exposure change reaches the running preview and the next preview starts with it")
+        rig("/ir_led_level", {"intensity_pct": 35})
+        c, r = rig("/load_task", {"task": TASK})
+        rig("/camera_stop")
+        rig("/camera_start")
+        sent = cam_calls("camera_preview_start")
+        check(c == 200 and chip()["dac"] == 2854 and len(sent) == 1 and sent[0].get("exposure_ms") == 4.5
+              and sent[0].get("gain") == 3.0,
+              "Load Experiment: the values the experiment carries replace the ones set by hand")
+        c, r = rig("/camera_stop")
+        check(chip()["dac"] == 0, "preview off: LED off")
     finally:
         for p in procs:
             p.terminate()

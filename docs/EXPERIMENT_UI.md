@@ -133,7 +133,7 @@ run with any of the first three blank and focuses the offending field.
 
 ![Deployed, with the step log](images/exp-06-deployed.png)
 
-**Deploy** saves the task YAML, then uploads code and configs to both Pis, restarts
+**Deploy** saves the task YAML (the [camera card's](#camera-controls) values included), then uploads code and configs to both Pis, restarts
 `pi_api`, re-initializes the projector, generates the stimulus plan on the Leader, pushes
 the NPZ to the Follower and downloads the trial table. Each step appears in the Log, and one line
 counts the plan — `Trials per location (contrast 300/40/15 %): -80°: 75 (26/25/24) · 80°: 75
@@ -248,28 +248,50 @@ Almost every "why is this greyed out" answer is here.
 | **STOP** | Phase is Running |
 | **Live** | A rig is loaded |
 | **New session** | Phase is Ended |
-| Camera exposure/gain | A rig is loaded and no session is running (locked during recording) |
+| Camera exposure / gain / IR | A rig is loaded and no session is running (locked during recording) |
 | **×** Quit | Not running |
 
 ---
 
 ## Camera controls
 
-The `Auto` / `ms` / `gain` fields push straight to the Pi and are **runtime-only** — they
-are never written to the rig YAML, so they reset on the next Load Rig. They are locked
-during a recording (the server returns 409). **⟳ Reset** rebinds the sensor driver on the
-Pi and restarts the preview; use it if the feed freezes.
+The camera card's header holds `Auto` / `ms` / `gain` and, on a rig with an
+[IR illuminator](IR_LED.md), an **IR** slider with a number field (0–100 %). They are
+**experiment parameters**:
+
+- **Before Deploy** they are free. While the preview runs (**Live**), a change reaches the
+  camera or the LED at once, so the image shows it; with the preview off the value is kept
+  for the next Live.
+- **Deploy** writes what is in the fields into the experiment YAML and uploads it —
+  `devices: camera: {auto_exposure, exposure_ms, gain}` and `devices: ir_led: intensity_pct`
+  ([EXPERIMENT_PROTOCOL.md](EXPERIMENT_PROTOCOL.md#devices-camera--exposure-and-gain-optional)).
+  **Save** and **Save As** write them too. The session records with these values and the
+  engine lights the LED at this intensity.
+- **A change after Deploy** sets the page back to Connected (GO greyed) and the Log says
+  *Camera / IR LED setting changed after Deploy — re-Deploy before GO.*
+- **During a session** all of them are locked (the server answers 409). They are free again
+  once the session has ended.
+
+Where the fields get their values: at **Load Rig** each field takes the loaded experiment's
+value, else the rig YAML's (`devices.camera`, `devices.ir_led.intensity_pct` — what the Setup
+tab's cards save). **Load Experiment** sets the fields that experiment carries and leaves the
+others. The rig YAML is never written from here. The exposure is capped at one frame period
+(20 ms at 50 fps).
+
+**⟳ Reset** rebinds the sensor driver on the Pi and restarts the preview; use it if the feed
+freezes.
 
 A broken preview image is usually the relay reconnecting after a `pi_api` restart — it
 retries on its own. If it persists, **⟳ Reset**, or **Reinit** the camera in the setup UI.
 
 **IR illuminator.** On a rig that has one, the preview and the LED go together: **Live** with
-**Camera** ticked lights the LED at the rig's intensity, so the preview shows what the
+**Camera** ticked lights the LED at the card's **IR** value, so the preview shows what the
 recording will, and stopping Live switches it off. If the LED could not be lit the Log says
 *IR LED not lit for the preview: …* and the preview still runs. During a session the engine
 owns the LED and the preview changes nothing. A preview left running — a closed browser tab —
-leaves the LED lit until the next GO, Load Rig or `pi_api` restart. The intensity itself is
-set on the Setup tab's IR Illuminator card. 850 nm is invisible: never look into the LED.
+leaves the LED lit until the next GO, Load Rig or `pi_api` restart. The Setup tab's IR
+Illuminator card sets the rig's own value, which an experiment without one starts from.
+850 nm is invisible: never look into the LED.
 
 ---
 

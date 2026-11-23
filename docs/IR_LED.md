@@ -28,7 +28,7 @@ GPIO and no PWM: the light is steady, so it cannot beat against the camera's fra
 | Where | What | Edited in |
 |---|---|---|
 | Rig YAML `devices.ir_led` | `i2c_address` (`0x60`), `i2c_bus` (1), `intensity_pct` (50); optional `curve`, and the board constants `v_min` (0.5), `v_max` (2.5), `dac_vdd` (3.3) | Setup tab → **IR Illuminator** card (address, intensity); the rest in the YAML |
-| Task YAML `devices: ir_led:` (optional) | `intensity_pct` — this task's intensity instead of the rig's; `on_during_session` (default true) | the YAML file. The Experiment tab has no field for it and keeps the block when it saves the task |
+| Task YAML `devices: ir_led:` (optional) | `intensity_pct` — this task's intensity instead of the rig's; `on_during_session` (default true) | `intensity_pct`: Experiment tab → camera card → **IR** (slider + number), written at Deploy and Save Experiment. `on_during_session`: the YAML file; the page keeps it |
 | `engine/leader.py`, `pi_api/api.py`, `controller/` | when the LED is lit (below) | — |
 
 **The LED is off unless something asks for light**: a session, the Setup card's **Live**, or the
@@ -140,7 +140,8 @@ confirm it stays dark through the boot.
 |---|---|---|
 | **Load Rig** (Experiment: the connect step), **Initialize** / **Reinit** (Setup) | off | pi_api `/api/init_ir_led`: DAC 0 V, EEPROM 0, read back |
 | Setup card **Live** … **Stop** | on at the slider's value … off | `/api/monitor_ir_led` … `/api/stop_monitor_ir_led` |
-| Experiment tab **camera preview** on … off | on at the rig's intensity … off | controller `/camera_start` → `/api/monitor_ir_led`; `/camera_stop` → `/api/stop_monitor_ir_led` |
+| Experiment tab **camera preview** on … off | on at the camera card's **IR** value … off | controller `/camera_start` → `/api/monitor_ir_led`; `/camera_stop` → `/api/stop_monitor_ir_led` |
+| Experiment tab, **IR** field changed (no session) | the new level if lit, else unchanged | controller `/ir_led_level` → `/api/device_set` |
 | **GO** | off for a few seconds | the controller releases pi_api's devices, the engine opens its own (off) |
 | **START** (grace period and every trial) | on at the task's, else the rig's intensity | engine `start_stream()`; event `ir_led` → log line *IR LED on at 50 %* |
 | Session end, **STOP**, abort | off | engine `stop_stream()` + `close()`; then pi_api's pass after the engine exit |
@@ -154,6 +155,14 @@ confirm it stays dark through the boot.
   no open device when the preview starts (after a Deploy or Restart API), the preview opens it
   from the rig YAML. A preview left running (browser tab closed) leaves the LED lit until the
   next GO, Load Rig or pi_api restart.
+- **The Experiment tab's IR field is the session's intensity.** The camera card there has an
+  **IR** slider and number field next to the exposure fields. It starts from the loaded
+  experiment's `devices: ir_led: intensity_pct`, else from the rig's value; a change while the
+  preview runs is written to the DAC at once; **Deploy** (and Save Experiment) writes the value
+  into the experiment YAML, which is what the engine reads at START. A change after Deploy needs
+  a re-Deploy (GO greys out), and during a session the field is locked (`/ir_led_level` answers
+  409). The rig YAML's `intensity_pct` is not changed from there: it stays the value of the Setup
+  cards and of experiments that carry none.
 - **During a session the engine owns the LED.** `/api/init_ir_led` and `/api/monitor_ir_led`
   answer 409 (*a session is running — the engine owns the IR LED*) while pi_api's engine runs: a
   second instance would start by writing 0 V and darken the video. The Setup card cannot change

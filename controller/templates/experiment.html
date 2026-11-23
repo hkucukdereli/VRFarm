@@ -427,14 +427,20 @@
         <div class="video-box" id="panel-camera">
           <div class="box-header">
             <h3><label style="margin:0; display:inline-flex; align-items:center; gap:4px; cursor:pointer;"><input type="checkbox" id="cb-camera" checked> Camera</label></h3>
-            <div id="cam-exp" style="display:flex; align-items:center; gap:8px; margin-left:auto; margin-right:8px; font-size:11px; color:#bcd;"
-                 title="Camera exposure/gain — live-adjustable before GO, locked during a recording. Runtime only: reverts to the rig on reload.">
+            <div id="cam-exp" style="display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px 8px; margin-left:auto; margin-right:8px; font-size:11px; color:#bcd;"
+                 title="Camera exposure/gain and IR LED intensity — live-adjustable before GO, locked during a session. Deploy and Save Experiment write them into the experiment YAML (devices: camera / ir_led); a loaded experiment that has them sets these fields, the rig YAML fills in the rest.">
               <label style="margin:0; display:inline-flex; align-items:center; gap:3px; cursor:pointer;">
                 <input type="checkbox" id="exp-auto" onchange="onExpAutoToggle(this.checked)"> Auto</label>
               <label style="margin:0; display:inline-flex; align-items:center; gap:3px;">ms
                 <input type="number" id="exp-ms" min="0.1" step="0.5" style="width:62px" onchange="onExpChange()"></label>
               <label style="margin:0; display:inline-flex; align-items:center; gap:3px;">gain
-                <input type="number" id="exp-gain" min="1" max="16" step="0.1" style="width:46px" onchange="onExpChange()"></label>
+                <input type="number" id="exp-gain" min="1" max="16" step="0.1" style="width:58px" onchange="onExpChange()"></label>
+              <!-- IR illuminator: only on a rig with a usable ir_led device (updateDevicePanels) -->
+              <span id="cam-ir" style="display:none; align-items:center; gap:3px;">IR
+                <input type="range" id="ir-pct-range" min="0" max="100" step="1" style="width:80px; margin:0;"
+                       oninput="onIrInput(this.value)" onchange="_camSettingChanged()">
+                <input type="number" id="ir-pct" min="0" max="100" step="1" style="width:64px"
+                       onchange="if (onIrInput(this.value)) _camSettingChanged()">%</span>
             </div>
             <button id="btn-camera-reset" onclick="resetCamera()" title="Recover a frozen/wedged camera: rebinds the sensor driver on the Pi and re-mounts the feed"
                     style="font-size:11px; padding:2px 8px; background:#16213e; color:#8fa; border:1px solid #2a3a5e; border-radius:4px; cursor:pointer;">⟳ Reset</button>
@@ -680,7 +686,7 @@ async function loadRig() {
     refreshContrastMetric();
     updateDevicePanels();
     renderSaveDevices();
-    _initCamExp();          // seed the camera exposure/gain fields from the rig (runtime-only)
+    _seedCamFields(true);   // camera exposure/gain + IR LED fields: the experiment's values, else the rig's
     buildPiStatus();
     for (const [name, res] of Object.entries(data.pi_results)) {
       const dot = document.getElementById('dot-' + name);
@@ -775,6 +781,7 @@ async function loadTask() {
     config = config || { rig: null, task: null };
     config.task = data.task;
     populateTaskFields(data.task);
+    _seedCamFields(false);  // camera / IR LED values this experiment carries
     document.getElementById('experiment-subsections').style.display = '';
     document.getElementById('task-last-saved').textContent = 'Last saved: ' + (data.task.last_saved || '--');
     // New experiment loaded — the estimate/session# only show after a (re)Deploy.
@@ -1037,6 +1044,8 @@ function collectTaskFields() {
   };
   const _opto = _collectOpto();
   if (_opto) _fields.opto = _opto;
+  const _devs = _collectTaskDevices();     // camera exposure/gain + IR LED intensity (camera card)
+  if (_devs) _fields.devices = _devs;
   // Keep the JS-side task copy current so nothing goes stale between saves — specifically the
   // Amount dual-key (volume/count), whose inactive value is read back from config.task. Every
   // other field is read straight from the DOM, so this makes the whole form save losslessly.
@@ -1141,6 +1150,9 @@ function updateDevicePanels() {
     const el = document.getElementById(panelId);
     if (el) el.style.display = (devs[devName] && devs[devName].enabled) ? '' : 'none';
   }
+  // IR LED intensity in the camera card: only with a usable ir_led device
+  const irBox = document.getElementById('cam-ir');
+  if (irBox) irBox.style.display = _rigIrLedDevice() ? 'inline-flex' : 'none';
   // Show/hide raster checkboxes based on enabled devices
   const cbMap = {'lick_sensor': 'cb-lick', 'reward': 'cb-reward', 'photodiode': 'cb-photodiode'};
   for (const [devName, cbId] of Object.entries(cbMap)) {
@@ -1719,11 +1731,20 @@ let stimLive = false;
 let cameraRetry = null;
 function _cameraSrc() { return api('/camera_feed?ts=' + Date.now()); }
 
+// Close the feed's connection before its <img> goes. A removed <img> keeps its MJPEG request open
+// until the Pi ends the stream or the browser collects the element; with a camera that keeps
+// streaming those add up, and at six open connections every other request of the page waits.
+function _closeCameraFeed() {
+  const old = document.getElementById('camera-img');
+  if (old) { old.onerror = null; old.removeAttribute('src'); }
+}
+
 // (Re)mount the MJPEG <img>. The stream ends on any Pi-side camera teardown (Deploy/GO swap,
 // driver reset); on a *clean* end the browser just freezes on the last frame without firing
 // onerror, so we also re-point proactively at those known points (see _refreshCameraFeed).
 function _mountCameraImg() {
   const el = document.getElementById('camera-content');
+  _closeCameraFeed();
   el.innerHTML = '';
   const img = document.createElement('img');
   img.id = 'camera-img';
@@ -1765,45 +1786,168 @@ async function _stopCamera() {
   clearTimeout(cameraRetry);
   await fetch(api('/camera_stop'), {method: 'POST'});
   cameraLive = false;
+  _closeCameraFeed();
   document.getElementById('camera-content').innerHTML = '<span class="placeholder">Camera off</span>';
 }
 
-// ── Camera exposure / gain (runtime-only) ──
-// Seeded from the rig config; NEVER saved to the yaml (reverts on reload / Load Rig). Editable during
-// Live before GO; LOCKED once recording starts — updateButtons() disables the fields at phase 'running',
-// and the server refuses /api/camera_controls while running. Each change pushes to the Pi (applies live
-// if the preview is up) and updates the server-side override that GO's recording start reads.
-function _initCamExp() {
-  const cam = (config && config.rig && config.rig.devices && config.rig.devices.camera) || {};
-  const a = document.getElementById('exp-auto');
-  const u = document.getElementById('exp-ms');
-  const g = document.getElementById('exp-gain');
-  if (a) a.checked = cam.auto_exposure ?? true;
-  if (u) u.value = cam.exposure_ms ?? 10;
-  if (g) g.value = cam.gain ?? 1.0;
-  updateButtons();   // sync enabled/disabled (auto hides the manual fields; a run locks everything)
+// ── Camera exposure / gain and IR LED intensity ──
+// The fields in the camera card's header are task parameters that sit outside the experiment
+// form. Deploy and Save Experiment write them into the experiment YAML (`devices: camera:
+// {auto_exposure, exposure_ms, gain}` and `devices: ir_led: intensity_pct`); a loaded experiment
+// that has them sets the fields, and what it lacks comes from the rig YAML at Connect. Editable
+// before GO and live: each change goes to the server (the values this rig's preview uses) and on
+// to the Pi, so a running preview follows. LOCKED once a session runs — updateButtons() disables
+// them at phase 'running' and the server refuses /camera_controls and /ir_led_level. A change
+// after Deploy needs a re-Deploy before GO like any other parameter: the recording and the
+// engine's LED run with what was deployed.
+function _rigDev(name) {
+  return (config && config.rig && config.rig.devices && config.rig.devices[name]) || {};
 }
-function _pushCamExp() {
+function _taskDev(name) {
+  const d = config && config.task && config.task.devices && config.task.devices[name];
+  return (d && typeof d === 'object') ? d : {};
+}
+// The rig's usable IR illuminator, or null — shared.config.rig_ir_led_device again (the engine's
+// own test): a devices.ir_led block that is not disabled, listed on the leader Pi.
+function _rigIrLedDevice() {
+  const rig = config && config.rig;
+  if (!rig) return null;
+  const dev = (rig.devices || {}).ir_led;
+  if (!dev || typeof dev !== 'object' || (dev.enabled !== undefined && !dev.enabled)) return null;
+  if (dev.type && dev.type !== 'ir_led') return null;
+  const leader = (rig.pis || []).find(p => p.role === 'leader');
+  if (!leader || !(leader.devices || []).includes('ir_led')) return null;
+  return dev;
+}
+function _camFieldsShown() { return !!_rigDev('camera').enabled; }
+function _irFieldShown() { return _camFieldsShown() && !!_rigIrLedDevice(); }
+
+// The exposure fields as numbers inside their limits (the clamp is written back into the fields).
+function _camExpValues() {
   const a = document.getElementById('exp-auto');
   const u = document.getElementById('exp-ms');
   const g = document.getElementById('exp-gain');
-  if (!a) return;
-  const cam = (config && config.rig && config.rig.devices && config.rig.devices.camera) || {};
-  const maxMs = 1000 / (cam.fps || 50);   // exposure (ms) can't exceed the frame period
+  // exposure (ms) can't exceed the frame period; cut to 0.01 ms so the field and the YAML stay short
+  const maxMs = Math.floor(100000 / (_rigDev('camera').fps || 50)) / 100;
   const rawExp = parseFloat(u.value);     // a typed 0 must clamp to the 0.1 floor, not reset to 10
-  const body = {
+  const v = {
     auto_exposure: a.checked,
     exposure_ms: Math.min(Math.max(isNaN(rawExp) ? 10 : rawExp, 0.1), maxMs),
     gain: Math.min(Math.max(parseFloat(g.value) || 1.0, 1), 16),
   };
-  if (u) u.value = body.exposure_ms;   // reflect the clamp back into the field
-  if (g) g.value = body.gain;
+  u.value = v.exposure_ms;
+  g.value = v.gain;
+  return v;
+}
+function _pushCamExp() {
+  if (!document.getElementById('exp-auto')) return;
   fetch(api('/camera_controls'), {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(_camExpValues())
   }).catch(() => {});
 }
-function onExpAutoToggle(checked) { updateButtons(); _pushCamExp(); }
-function onExpChange() { _pushCamExp(); }
+// A change by hand after Deploy: what was deployed no longer matches the fields.
+function _camSettingChanged() {
+  if (phase !== 'deployed') return;
+  setPhase('connected');
+  log('Camera / IR LED setting changed after Deploy — re-Deploy before GO.');
+}
+function onExpAutoToggle(checked) { updateButtons(); _pushCamExp(); _camSettingChanged(); }
+function onExpChange() { _pushCamExp(); _camSettingChanged(); }
+
+// IR LED intensity: a slider and a number field showing one value, a whole number 0..100.
+let _irLast = 50;                                  // the last valid value; an emptied field returns to it
+const _irSend = {busy: false, pending: null};      // one request in flight, the latest value goes next
+let _irNote = '';                                  // the last problem logged (one line per problem, not per step)
+function _irValue(raw) {
+  if (raw === undefined) { const el = document.getElementById('ir-pct'); raw = el ? el.value : ''; }
+  const x = (raw === '' || raw === null) ? NaN : Number(raw);
+  return isFinite(x) ? Math.min(100, Math.max(0, Math.round(x))) : null;
+}
+function _setIrFields(v) {
+  _irLast = v;
+  ['ir-pct-range', 'ir-pct'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.value !== String(v)) el.value = v;
+  });
+}
+// The slider while it is dragged, the number field once a value is entered. False when nothing
+// readable was entered (the field goes back to the value it had).
+function onIrInput(raw) {
+  const v = _irValue(raw);
+  _setIrFields(v === null ? _irLast : v);
+  if (v !== null) _pushIr();
+  return v !== null;
+}
+function _pushIr() {
+  if (!_irFieldShown()) return;
+  _irSend.pending = _irLast;
+  if (!_irSend.busy) _irFlush();
+}
+async function _irFlush() {
+  const box = document.getElementById('cam-ir');
+  _irSend.busy = true;
+  try {
+    while (_irSend.pending !== null) {
+      const v = _irSend.pending;
+      _irSend.pending = null;
+      let d;
+      try {
+        const r = await fetch(api('/ir_led_level'), {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({intensity_pct: v})
+        });
+        d = await r.json();
+      } catch (e) { d = {ok: false, error: String(e)}; }
+      // what the Pi said goes into the tooltip; a problem is logged once
+      const problem = !d.ok ? (d.error || 'no answer') : (d.warn || '');
+      if (box) box.title = problem ? 'IR LED: ' + problem
+                                   : 'IR LED: ' + ((d.state && d.state.message) || d.note || (v + ' %'));
+      if (problem && problem !== _irNote) log('IR LED intensity not applied: ' + problem, 'warning');
+      _irNote = problem;
+    }
+  } finally {
+    _irSend.busy = false;
+  }
+}
+
+// Fill the camera card's fields. At Connect (fromRig) every one of them: the loaded experiment's
+// value, else the rig's. At Load Experiment only what the experiment carries — the rest keeps
+// what is shown. Then send them, so the values the server holds for this rig's preview are the
+// ones on screen (Connect clears them there).
+function _seedCamFields(fromRig) {
+  const cam = _rigDev('camera'), tcam = _taskDev('camera');
+  const pick = (k, dflt) => tcam[k] ?? (fromRig ? (cam[k] ?? dflt) : null);
+  const a = document.getElementById('exp-auto');
+  const u = document.getElementById('exp-ms');
+  const g = document.getElementById('exp-gain');
+  const va = pick('auto_exposure', true), vu = pick('exposure_ms', 10), vg = pick('gain', 1.0);
+  if (a && va !== null) a.checked = !!va;
+  if (u && vu !== null) u.value = vu;
+  if (g && vg !== null) g.value = vg;
+  const vi = _irValue(_taskDev('ir_led').intensity_pct
+                      ?? (fromRig ? ((_rigIrLedDevice() || {}).intensity_pct ?? 50) : null));
+  if (vi !== null) _setIrFields(vi);
+  updateButtons();   // sync enabled/disabled (auto hides the manual fields; a run locks everything)
+  if (config && config.rig && _camFieldsShown()) { _pushCamExp(); _pushIr(); }
+}
+
+// The experiment's `devices:` block as Deploy and Save write it: what the loaded experiment has
+// there (photodiode heartbeat period, ir_led on_during_session, ...) plus the camera card's
+// fields. Only for the devices this rig shows: an experiment saved with no rig loaded, or on a
+// rig without a camera or an IR LED, keeps the values it had.
+function _collectTaskDevices() {
+  const cur = config && config.task && config.task.devices;
+  const out = Object.assign({}, (cur && typeof cur === 'object') ? cur : {});
+  let any = false;
+  if (config && config.rig && _camFieldsShown()) {
+    out.camera = Object.assign({}, _taskDev('camera'), _camExpValues());
+    any = true;
+  }
+  if (_irFieldShown()) {
+    out.ir_led = Object.assign({}, _taskDev('ir_led'), {intensity_pct: _irLast});
+    any = true;
+  }
+  return any ? out : null;
+}
 
 // Driver-level recovery for a wedged sensor (libcamera hung mid-capture): the Pi rebinds the
 // camera's i2c driver, then we bring the preview back up.
@@ -2712,7 +2856,7 @@ function updateButtons() {
   // available as the escape hatch (a stalled transfer would otherwise freeze the whole UI).
   document.getElementById('btn-quit').disabled = running;
 
-  // Camera exposure controls: live-adjustable pre-GO, LOCKED once recording starts (running).
+  // Camera exposure + IR LED controls: live-adjustable pre-GO, LOCKED once a session runs.
   const expAuto = document.getElementById('exp-auto');
   if (expAuto) {
     const expLocked = running || uiBusy || !rigLoaded;
@@ -2720,6 +2864,10 @@ function updateButtons() {
     ['exp-ms', 'exp-gain'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.disabled = expLocked || expAuto.checked;   // manual fields off when auto-exposure or locked
+    });
+    ['ir-pct-range', 'ir-pct'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = expLocked;
     });
   }
 }

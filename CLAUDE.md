@@ -180,6 +180,7 @@ is set (default true), end the session at a **trial boundary** with `end_reason:
 |------|-------|---------|
 | Pins, I2C addresses, calibration tables, roles, IPs, ports | rig YAML | `gpio: 16`, `refresh_hz: 57.46` |
 | Paradigm / trial params, adaptive rules | task YAML | `stimulus.duration_s`, `reward.amount_ul` |
+| Camera exposure / gain, IR LED intensity of a session | task YAML `devices:` (the Experiment tab's camera card, written at Deploy) | `devices.camera.exposure_ms`, `devices.ir_led.intensity_pct` |
 | Subject, date, session # | runtime (UI) | set in the experiment UI |
 
 ## Device abstraction
@@ -201,6 +202,17 @@ Setup → Connect → **Deploy** → Go → Ended → New session; the data is p
 Deploy uploads code (list lives in `shared/deploy_manifest.py`), generates stimuli on the
 Leader, pushes the NPZ to the Follower, and renders thumbnails. Any parameter change
 invalidates the deploy and greys out Go.
+
+**The camera card's fields are task parameters** (2026-11-23): Auto / ms / gain and, on a rig with
+an IR LED, the IR slider + number. Free and live while the preview runs before Deploy; Deploy (and
+Save Experiment / Save As) writes them to the experiment YAML as `devices: camera: {auto_exposure,
+exposure_ms, gain}` and `devices: ir_led: intensity_pct`; a change after Deploy sets the page back
+to Connected; locked during a session (`/camera_controls` and `/ir_led_level` answer 409). The
+fields start from the loaded experiment, else the rig YAML (which this page never writes). The
+session's camera start (`_go`, and a `/camera_start` that arrives while running) takes the deployed
+values first; the engine reads `devices.ir_led` from the deployed YAML as before. Deploy uploads the
+rig's in-memory task (`_upload_task`), not the file on disk, so two rigs on one experiment file each
+get their own values. Controller-only change: no Deploy needed for the code, an app restart is.
 
 Several rigs run side by side: each loaded rig is a sub-tab of Setup and Experiment, and a rig
 **group** (Network tab) loads several at once. Rigs do NOT need different ports: the controller
@@ -387,7 +399,8 @@ Slack comes from the rig YAML's `slack:` block (`enabled` + `webhook_url`).
   are a SIGKILL of pi_api itself, a kernel hang, a board that stopped answering, and a leader where the
   device was never opened. The EEPROM (power-up value) is only ever written with 0 — a factory-fresh
   MCP4725 powers up at ~60 % LED. Task override: `devices: ir_led: {intensity_pct, on_during_session}`
-  (YAML only). Data: five session scalars in `/ir_led`, `Session.ir_led` in the loaders. A rig needs
+  (`intensity_pct` is the Experiment tab's IR field, written at Deploy — see Experiment workflow;
+  `on_during_session` YAML only). Data: five session scalars in `/ir_led`, `Session.ir_led` in the loaders. A rig needs
   the YAML block enabled and on the leader, a Deploy, and the bench bring-up. **Tested against a fake
   MCP4725 and in a headless browser only — nothing has run on a board or a Pi as of 2026-11-18.**
   `docs/IR_LED.md`; board handoff: `docs/assets/IRDriver_HANDOFF.md`.

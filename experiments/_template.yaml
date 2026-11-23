@@ -61,12 +61,18 @@ adaptive:
   step_up: 0.2
   step_down: 0.2
 
-# ── IR illuminator (optional; only read on a rig with an ir_led device, devices/ir_led.py) ──
-# Without this block the LED is on for the whole session at the rig's intensity.
+# ── Camera exposure and IR illuminator (optional) ──
+# The Experiment tab's camera card writes this block at Deploy and at Save Experiment: the values
+# in its fields (Auto / ms / gain, and the IR slider on a rig with an ir_led device). A session
+# records with them. Without the block the fields start from the rig YAML's values.
 # devices:
-#   ir_led:
+#   camera:
+#     auto_exposure: false
+#     exposure_ms: 5
+#     gain: 2.0
+#   ir_led:                      # only read on a rig with an ir_led device (devices/ir_led.py)
 #     intensity_pct: 50          # this task's intensity instead of the rig's
-#     on_during_session: true    # false = the LED stays off for the session
+#     on_during_session: true    # false = the LED stays off for the session (YAML only)
 
 # ── Optogenetics (needs an opto device on the rig's leader — the Experiment tab shows this
 #    section only then; devices/opto.py) ──

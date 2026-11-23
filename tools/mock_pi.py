@@ -61,6 +61,41 @@ TRIALS = [{"trial": i, "block": 0, "iti_s": ITI_S, "prestim_s": 0.3, "poststim_s
 
 # ── fake pi_api: answer OK to everything the controller asks ──
 
+# What the controller sent, for the tests: every POST with its JSON body, and for an upload its
+# destination path plus the text of an experiment YAML (GET /api/_calls; ?clear=1 empties the
+# list afterwards). The last 500 are kept.
+_calls = []
+_calls_lock = threading.Lock()
+
+
+@app.before_request
+def _record_call():
+    if request.method != "POST" or not request.path.startswith("/api/"):
+        return
+    entry = {"t": time.time(), "endpoint": request.path[len("/api/"):]}
+    body = request.get_json(silent=True)
+    if body is not None:
+        entry["json"] = body
+    f = request.files.get("file")
+    if f is not None:
+        entry["path"] = request.form.get("path", f.filename)
+        if str(entry["path"]).startswith("experiments/"):
+            entry["text"] = f.read().decode("utf-8", "replace")
+            f.seek(0)
+    with _calls_lock:
+        _calls.append(entry)
+        del _calls[:-500]
+
+
+@app.route("/api/_calls", methods=["GET"])
+def calls():
+    with _calls_lock:
+        out = list(_calls)
+        if request.args.get("clear"):
+            _calls.clear()
+    return jsonify({"ok": True, "calls": out})
+
+
 @app.route("/api/generate_stims", methods=["POST"])
 def generate_stims():
     sid = (request.get_json(silent=True) or {}).get("session_id", "demo")

@@ -183,7 +183,7 @@ used (an IR LED Live / Stop, a device switched on or off).
 | **Resolution** | The encoded output size, downscaled from the sensor mode |
 | **FPS** / **Bit depth** | Frame rate and sensor bit depth. Higher bit depth costs bandwidth and caps the frame rate |
 | **Bitrate** / **Profile** | H.264 target bitrate and profile. The Pi 5 has no hardware encoder, so these directly drive CPU load — see [shepherd](../shepherd/README.md) |
-| **Auto exp** / **Exp ms** / **Gain** | Exposure. Manual fields grey out under Auto |
+| **Auto exp** / **Exp ms** / **Gain** | Exposure. Manual fields grey out under Auto. These are the rig's values: a session records with the experiment's own (`devices: camera:`, set in the Experiment tab's camera card and written at Deploy), and the rig's are what that card starts from when the experiment has none |
 | **IR LED** | Only on a rig whose [IR illuminator](#ir-illuminator) is switched on and initialized: the intensity slider and number field of the IR LED card (one value — a change in either card shows in both). The stream never locks it: set the level while watching the preview. The label reads **IR LED ON** or **IR LED off**; lighting the LED stays with the IR LED card's **Live** |
 | **Quality** (*Experiment live view*) | Preview only — never affects the recorded file |
 

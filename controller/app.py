@@ -33,7 +33,7 @@ def create_app() -> Flask:
     app.register_blueprint(data.bp)
 
     def _tasks():
-        return sorted(p.stem for p in (ROOT / "experiments").glob("*.yaml"))
+        return sorted(p.stem for p in settings.experiments_dir().glob("*.yaml"))
 
     def _known(rig: str) -> bool:
         return rig in registry.list_rig_files()
@@ -205,9 +205,12 @@ def main():
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--rigs-dir", default=None, help="use another rigs/ folder (tests)")
+    parser.add_argument("--experiments-dir", default=None, help="use another experiments/ folder (tests)")
     args = parser.parse_args()
     if args.rigs_dir:
         settings.set_rigs_dir(args.rigs_dir)
+    if args.experiments_dir:
+        settings.set_experiments_dir(args.experiments_dir)
 
     app = create_app()
     # With --debug, werkzeug forks a reloader child; only the child may own the UDP socket.

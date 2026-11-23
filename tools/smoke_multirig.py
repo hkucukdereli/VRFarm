@@ -10,6 +10,9 @@ then drives both rigs through connect -> task -> session -> deploy -> go and che
     since every mock sender is 127.0.0.1),
   * both sessions end on their own and the fleet view shows both `ended`,
   * `reset` returns both rigs to `connected`,
+  * the camera card's values are task parameters: each rig's Deploy uploads its own experiment
+    values (also when the other rig saved the same file in between), GO starts the camera with
+    the deployed ones, and they are locked while a session runs,
   * a datagram nobody owns is counted under unknown senders instead of vanishing.
 
     conda activate vrfarm
@@ -22,12 +25,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
@@ -100,7 +105,6 @@ def sse_reader(url, sink: list, stop: threading.Event):
 def ensure_demo_rigs(root: Path) -> None:
     """rigs/demo.yaml and rigs/demo2.yaml (the mock rigs) are untracked like every real YAML;
     create them from rigs/_demo_template.yaml / _demo2_template.yaml when missing."""
-    import shutil
     for name in ("demo", "demo2"):
         dst = root / "rigs" / f"{name}.yaml"
         if not dst.exists():
@@ -146,7 +150,14 @@ def main():
                   {"MOCK_RIG": name, "API_PORT": str(api_port), "CMD_PORT": str(cmd_port),
                    "EVENT_PORT": str(EVENT_PORT), "MOCK_N": str(args.n),
                    "MOCK_ITI": "0.4", "MOCK_TRIAL_S": "0.3"})
-        spawn("controller", [PY, "controller/app.py", "--port", str(args.port), "--no-browser"])
+        # A scratch experiments folder with one task for both rigs: the test saves the task YAML,
+        # which must never be one of the real experiments.
+        edir = scratch / "experiments"
+        edir.mkdir()
+        task = "smoke_task"
+        shutil.copy(ROOT / "experiments" / "_template.yaml", edir / f"{task}.yaml")
+        spawn("controller", [PY, "controller/app.py", "--port", str(args.port), "--no-browser",
+                             "--experiments-dir", str(edir)])
 
         ctl = Ctl(args.port)
         assert wait_http(ctl.base + "/api/rigs"), "controller did not come up"
@@ -158,24 +169,49 @@ def main():
         names = {r["name"] for r in rigs}
         check({"demo", "demo2"} <= names, f"rigs listed: {sorted(names)}")
 
-        tasks = sorted(p.stem for p in (ROOT / "experiments").glob("*.yaml"))
-        assert tasks, "no experiments/*.yaml to load"
+        import yaml
         today = date.today().strftime("%Y%m%d")
+        # the camera card's values, one set per rig (what each page sends at Deploy)
+        cam = {"demo": {"auto_exposure": False, "exposure_ms": 6.5, "gain": 2.5},
+               "demo2": {"auto_exposure": False, "exposure_ms": 3.0, "gain": 4.0}}
 
-        # connect -> task -> session -> deploy, per rig
+        def mock_calls(api_port, endpoint):
+            """What this rig's mock Pi was sent on an endpoint since the last look."""
+            calls = _http("GET", f"http://127.0.0.1:{api_port}/api/_calls?clear=1")["calls"]
+            return [c for c in calls if c.get("endpoint") == endpoint]
+
+        # connect -> task -> session -> the camera card's values saved, per rig
         for i, (name, _, _) in enumerate(RIGS, start=1):
-            print(f"[{name}] connect / task / session / deploy")
+            print(f"[{name}] connect / task / session / save")
             r = ctl.rig(name, "/load_rig")
             check(r.get("all_pis_ok") is True, f"{name}: connect all_pis_ok ({r.get('error')})")
-            r = ctl.rig(name, "/load_task", {"task": tasks[0]})
-            check("task" in r, f"{name}: task {tasks[0]} loaded")
+            r = ctl.rig(name, "/load_task", {"task": task})
+            check("task" in r, f"{name}: task {task} loaded")
             r = ctl.rig(name, "/update_session",
                         {"subject_id": f"MOCK{i}", "date": today, "session_num": 1, "notes": "smoke"})
             check(r.get("session_id") == f"MOCK{i}_{today}_001", f"{name}: session id {r.get('session_id')}")
+            r = ctl.rig(name, "/update_task", {"devices": {"camera": cam[name]}})
+            r2 = ctl.rig(name, "/save_task")
+            on_disk = (yaml.safe_load((edir / f"{task}.yaml").read_text()).get("devices") or {}).get("camera")
+            check(r.get("ok") and r2.get("ok") and on_disk == cam[name],
+                  f"{name}: camera values saved in the experiment YAML ({on_disk})")
+            r = ctl.rig(name, "/ir_led_level", {"intensity_pct": 40})
+            check("HTTP 400" in str(r.get("error")), f"{name}: no IR LED on this rig, the level is refused")
+
+        # deploy, per rig: the experiment file now holds demo2's values (it saved last)
+        for name, api_port, _ in RIGS:
+            print(f"[{name}] deploy")
+            mock_calls(api_port, "")
             r = ctl.rig(name, "/deploy", timeout=180)
             check(r.get("ok") is True, f"{name}: deploy ({r.get('error')})")
             plan = [s for s in r.get("steps") or [] if str(s).startswith("Trials per location")]
             check(len(plan) == 1, f"{name}: Deploy log counts the plan per location ({plan})")
+            up = [c for c in mock_calls(api_port, "upload") if c.get("path") == f"experiments/{task}.yaml"]
+            sent = ((yaml.safe_load(up[0]["text"]) if len(up) == 1 else {}).get("devices") or {}).get("camera")
+            check(sent == cam[name], f"{name}: Deploy uploaded this rig's own camera values ({sent})")
+            # a change after Deploy is not what the session records with
+            r = ctl.rig(name, "/camera_controls", {"auto_exposure": False, "exposure_ms": 9, "gain": 1})
+            check(r.get("ok") is True, f"{name}: exposure change before GO accepted")
 
         fleet = ctl.get("/api/fleet")["rigs"]
         check(all(fleet[n]["phase"] == "deployed" for n, _, _ in RIGS), "fleet shows both deployed")
@@ -191,11 +227,28 @@ def main():
             t.start()
             threads.append(t)
         time.sleep(0.5)
-        for name, _, _ in RIGS:
+        for name, api_port, _ in RIGS:
+            mock_calls(api_port, "")
             r = ctl.rig(name, "/go", {"save": {}, "estimate_ms": 0}, timeout=90)
             check(r.get("ok") is True, f"{name}: go ({r.get('error')})")
+            started = [c.get("json") or {} for c in mock_calls(api_port, "camera_preview_start")]
+            got = {k: started[0].get(k) for k in cam[name]} if len(started) == 1 else None
+            check(got == cam[name], f"{name}: GO starts the camera with the deployed values ({got})")
         fleet = ctl.get("/api/fleet")["rigs"]
         check(all(fleet[n]["phase"] == "running" for n, _, _ in RIGS), "fleet shows both running")
+        for name, api_port, _ in RIGS:
+            r = ctl.rig(name, "/camera_controls", {"auto_exposure": True})
+            r2 = ctl.rig(name, "/ir_led_level", {"intensity_pct": 40})
+            check("HTTP 409" in str(r.get("error")) and "HTTP 409" in str(r2.get("error")),
+                  f"{name}: exposure and IR LED level are locked during the session")
+            # the page's own camera start can arrive during the session (its restart after a
+            # Deploy, a camera reset): it reopens a camera that is not recording
+            mock_calls(api_port, "")
+            r = ctl.rig(name, "/camera_start", {})
+            started = [c.get("json") or {} for c in mock_calls(api_port, "camera_preview_start")]
+            got = {k: started[0].get(k) for k in cam[name]} if len(started) == 1 else None
+            check(r.get("ok") is True and got == cam[name],
+                  f"{name}: a camera start during the session keeps the deployed values ({got})")
 
         # wait for both natural ends
         deadline = time.time() + args.n * 1.2 + 25

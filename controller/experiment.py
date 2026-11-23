@@ -60,6 +60,24 @@ def _upload_file(ip: str, port: int, local_path: str, remote_path: str):
                       files={"file": f}, data={"path": remote_path}, timeout=10)
 
 
+def _upload_task(rs: RigState, ip: str, port: int, remote_path: str):
+    """Upload THIS rig's task config as it stands in memory (what the page's /update_task and
+    /save_task just built), not the file on disk. The task YAML is shared by every rig that loads
+    it and Deploy reaches this step tens of seconds after the save (code upload and pi_api restart
+    come first): another rig's Save or Deploy of the same experiment in between would otherwise
+    put that rig's values, camera and IR LED included, on this rig's leader."""
+    fd, tmp = tempfile.mkstemp(prefix="vrfarm_task_", suffix=".yaml")
+    os.close(fd)
+    try:
+        save_task(rs.task_config, tmp)
+        _upload_file(ip, port, tmp, remote_path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def _session_dir(rs: RigState, root: Path) -> Path:
     """<root>/<subject>/<subject>_<date>/<session_id> — the same layout the Data tab syncs
     into, so plots saved at Go land alongside the data once it is synced."""
@@ -96,14 +114,41 @@ def _session_azimuths(block_seq) -> list:
     return sorted(out) or [0.0]
 
 
-def _cam_exposure(rs: RigState, cam_cfg: dict) -> dict:
-    """Effective camera exposure/gain: the runtime override merged over the rig-yaml defaults."""
-    ov = rs.camera_override or {}
-    return {
-        "auto_exposure": ov.get("auto_exposure", cam_cfg.get("auto_exposure", True)),
-        "exposure_ms": ov.get("exposure_ms", cam_cfg.get("exposure_ms", 10)),
-        "gain": ov.get("gain", cam_cfg.get("gain", 1.0)),
-    }
+def _task_dev(rs: RigState, name: str) -> dict:
+    """The loaded experiment's `devices: <name>:` block ({} without one)."""
+    d = ((rs.task_config or {}).get("devices") or {}).get(name)
+    return d if isinstance(d, dict) else {}
+
+
+_CAM_EXPOSURE_DEFAULTS = {"auto_exposure": True, "exposure_ms": 10, "gain": 1.0}
+
+
+def _cam_exposure(rs: RigState, cam_cfg: dict, for_session: bool = False) -> dict:
+    """Camera exposure/gain. Three places can hold a value: the Experiment tab's fields
+    (rs.camera_override, pushed by the page on every change), the experiment YAML
+    (`devices: camera:`, written from those fields by Deploy and Save Experiment) and the rig
+    YAML. The preview follows the fields; the session's recording (for_session) takes what was
+    deployed first, like every other task parameter."""
+    layers = [rs.camera_override or {}, _task_dev(rs, "camera")]
+    if for_session:
+        layers.reverse()
+    layers.append(cam_cfg or {})
+    return {k: next((lay[k] for lay in layers if lay.get(k) is not None), default)
+            for k, default in _CAM_EXPOSURE_DEFAULTS.items()}
+
+
+def _ir_led_pct(rs: RigState, cfg: dict) -> float:
+    """IR LED intensity for the camera preview: the Experiment tab's field (rs.ir_led_override),
+    else the experiment YAML (`devices: ir_led: intensity_pct`), else the rig YAML. The session
+    itself is the engine's: it reads the deployed experiment YAML, then the rig YAML."""
+    for v in (rs.ir_led_override, _task_dev(rs, "ir_led").get("intensity_pct"),
+              (cfg or {}).get("intensity_pct")):
+        try:
+            if v is not None:
+                return min(100.0, max(0.0, float(v)))
+        except (TypeError, ValueError):
+            continue
+    return 50.0
 
 
 def _camera_ip(rs: RigState):
@@ -123,9 +168,10 @@ def _ir_led_preview(rs: RigState, on: bool):
     try:
         if on:
             # pi_api opens the device from this payload when Connect has not (or a pi_api
-            # restart dropped it), and sets the rig's intensity
+            # restart dropped it), and sets the intensity picked for this rig's preview
             r = requests.post(f"http://{ip}:{rs.api_port}/api/monitor_ir_led",
-                              json=ir_led_init_payload(cfg), timeout=10)
+                              json={**ir_led_init_payload(cfg), "intensity_pct": _ir_led_pct(rs, cfg)},
+                              timeout=10)
         else:
             r = requests.post(f"http://{ip}:{rs.api_port}/api/stop_monitor_ir_led", json={}, timeout=5)
         d = r.json()
@@ -267,7 +313,8 @@ def load_rig():
     rs.deployed = False
     rs.phase = "setup"
     rs.trial_table = []
-    rs.camera_override = {}   # drop runtime exposure tweaks -> revert to the rig yaml
+    rs.camera_override = {}   # the page seeds its camera / IR LED fields again and pushes them
+    rs.ir_led_override = None
 
     rig = rs.config
     api_port = rs.api_port
@@ -427,12 +474,18 @@ def api_load_task():
     rs: RigState = g.rs
     data = request.json or {}
     task_name = data.get("task")
-    task_path = ROOT / "experiments" / f"{task_name}.yaml"
+    task_path = settings.experiments_dir() / f"{task_name}.yaml"
     if not task_path.exists():
         return jsonify({"error": f"Task config not found: {task_path}"}), 404
     rs.task_config = load_task(task_path)
     rs.task_path = str(task_path)
     rs.deployed = False
+    # Camera / IR LED values the experiment carries take the place of what was set by hand
+    # before (the page does the same with its fields, then pushes them back)
+    for k in _task_dev(rs, "camera"):
+        rs.camera_override.pop(k, None)
+    if _task_dev(rs, "ir_led").get("intensity_pct") is not None:
+        rs.ir_led_override = None
     return jsonify({"task": rs.task_config})
 
 
@@ -455,7 +508,9 @@ def update_task():
         return jsonify({"error": "No task config loaded"}), 400
     for section, params in data.items():
         if isinstance(params, dict):
-            rs.task_config.setdefault(section, {}).update(params)
+            if not isinstance(rs.task_config.get(section), dict):
+                rs.task_config[section] = {}      # absent, or `section:` with nothing under it
+            rs.task_config[section].update(params)
         else:
             rs.task_config[section] = params
     rs.deployed = False
@@ -484,7 +539,7 @@ def save_task_as_route():
     safe = "".join(c for c in name if c.isalnum() or c in "_-")
     if not safe:
         return jsonify({"error": "Invalid name"}), 400
-    new_path = ROOT / "experiments" / f"{safe}.yaml"
+    new_path = settings.experiments_dir() / f"{safe}.yaml"
     today = date.today().isoformat()
     rs.task_config["last_saved"] = today
     save_task(rs.task_config, new_path)
@@ -576,7 +631,7 @@ def deploy():
         # 2. Task config to the Leader, then generate stims there (the light model rides in the
         #    Leader's copy of warp_map.npz).
         remote_task_path = f"experiments/{Path(rs.task_path).name}"
-        _upload_file(leader["ip"], api_port, rs.task_path, remote_task_path)
+        _upload_task(rs, leader["ip"], api_port, remote_task_path)
         steps.append("Uploaded task config to Leader")
         r = requests.post(
             f"http://{leader['ip']}:{api_port}/api/generate_stims",
@@ -875,7 +930,7 @@ def _go(rs: RigState):
             "sensor_mode": cam_cfg.get("sensor_mode"),
             "bit_depth": cam_cfg.get("bit_depth"),
             "live_preset": cam_cfg.get("live_preset", "med"),
-            **_cam_exposure(rs, cam_cfg),
+            **_cam_exposure(rs, cam_cfg, for_session=True),
         }
         if save_camera:
             payload.update({"session_id": rs.session_id, "video_dir": video_dir})
@@ -1011,7 +1066,9 @@ def engine_logs():
 
 @bp.route("/camera_controls", methods=["POST"])
 def camera_controls():
-    """Live exposure/gain tweak: runtime-only override, pushed to the running preview.
+    """The Experiment tab's exposure/gain fields: kept for this rig's preview (rs.camera_override)
+    and pushed to a running one. Deploy and Save Experiment write the page's values to the
+    experiment YAML (`devices: camera:`); the recording starts with those (_cam_exposure).
     Refused once recording has started (phase 'running')."""
     rs: RigState = g.rs
     if rs.phase == "running":
@@ -1029,6 +1086,43 @@ def camera_controls():
         return jsonify({"ok": True, "stored": ov, "warn": str(e)})
 
 
+@bp.route("/ir_led_level", methods=["POST"])
+def ir_led_level():
+    """The Experiment tab's IR LED intensity, {"intensity_pct": 0..100}: kept for this rig's
+    camera preview (the next /camera_start lights the LED at it) and sent to the device pi_api
+    holds, so a lit LED follows at once. Deploy and Save Experiment write the page's value to the
+    experiment YAML (`devices: ir_led: intensity_pct`), which is what the engine reads at START.
+    Refused during a session: the engine owns the LED."""
+    rs: RigState = g.rs
+    if rs.phase == "running":
+        return jsonify({"ok": False, "error": "locked during a session"}), 409
+    if rig_ir_led_device(rs.config) is None:
+        return jsonify({"ok": False, "error": "this rig has no usable IR LED"}), 400
+    try:
+        pct = float((request.get_json(silent=True) or {}).get("intensity_pct"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "intensity_pct must be a number"}), 400
+    if not 0 <= pct <= 100:           # a NaN fails this too
+        return jsonify({"ok": False, "error": "intensity_pct must be 0..100"}), 400
+    rs.ir_led_override = pct
+    ip = next((pi.get("ip") for pi in rs.pis if pi.get("role") == "leader"), None)
+    try:
+        r = requests.post(f"http://{ip}:{rs.api_port}/api/device_set",
+                          json={"name": "ir_led", "param": "intensity_pct", "value": pct}, timeout=5)
+        d = r.json()
+    except Exception as e:
+        return jsonify({"ok": True, "stored": pct, "warn": str(e)})
+    if d.get("ok"):
+        return jsonify({"ok": True, "stored": pct, "state": d.get("state") or {}})
+    err = str(d.get("error") or "IR LED did not respond")
+    if r.status_code == 400 and "not initialized" in err:
+        # pi_api holds no instance (nothing opened it since its last restart, as after a Deploy):
+        # not a fault, the next preview opens the LED at the stored level
+        return jsonify({"ok": True, "stored": pct,
+                        "note": "LED not open on the Pi; the next preview lights it at this level"})
+    return jsonify({"ok": True, "stored": pct, "warn": err})
+
+
 @bp.route("/camera_start", methods=["POST"])
 def camera_start():
     rs: RigState = g.rs
@@ -1042,7 +1136,9 @@ def camera_start():
                                 "fps": cam_cfg.get("fps", 50),
                                 "downsample": True,
                                 "live_preset": cam_cfg.get("live_preset", "med"),
-                                **_cam_exposure(rs, cam_cfg)},
+                                # the page calls this right after GO too: a camera that is not
+                                # recording is reopened here, and must keep the deployed values
+                                **_cam_exposure(rs, cam_cfg, for_session=(rs.phase == "running"))},
                           timeout=10)
         resp = r.json()
         if resp.get("ok"):

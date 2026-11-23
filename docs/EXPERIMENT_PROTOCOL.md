@@ -366,11 +366,36 @@ controller drives the pins LOW again at teardown; **the Pi is not an interlock**
 [LEADER_WIRING.md](LEADER_WIRING.md). Timing model, bench commissioning recipe and status:
 [OPTOGENETICS.md](OPTOGENETICS.md).
 
+### `devices: camera:` — exposure and gain (optional)
+
+Written by the Experiment tab: **Deploy**, **Save** and **Save As** store the camera card's
+`Auto` / `ms` / `gain` fields here, and the session records with them
+([EXPERIMENT_UI.md](EXPERIMENT_UI.md#camera-controls)). Without the block the fields start from
+the rig YAML's `devices.camera`.
+
+```yaml
+devices:
+  camera:
+    auto_exposure: false
+    exposure_ms: 5
+    gain: 2.0
+```
+
+| Param | Default | Meaning |
+|---|---|---|
+| `auto_exposure` | the rig's `devices.camera.auto_exposure` | `true` lets the sensor pick exposure and gain; the two below are then not used. |
+| `exposure_ms` | the rig's value | Exposure time, at most one frame period (20 ms at 50 fps). |
+| `gain` | the rig's value | Analog gain, 1–16. |
+
+Resolution, frame rate, bit depth and bitrate stay rig settings (Setup tab → Camera card).
+
 ### `devices: ir_led:` — the camera's IR illuminator (optional)
 
 Only read on a rig whose leader has the `ir_led` device ([IR_LED.md](IR_LED.md)). Without the
-block the LED is on for the whole session at the rig's intensity. The Experiment tab has no
-field for it: write it in the YAML file; Save and Save As keep it.
+block the LED is on for the whole session at the rig's intensity. `intensity_pct` is the
+camera card's **IR** field in the Experiment tab, written at Deploy, Save and Save As like the
+camera values above; `on_during_session` has no field — write it in the YAML file, the page
+keeps it.
 
 ```yaml
 devices:

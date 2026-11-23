@@ -61,6 +61,7 @@ class RigState:
         self.session_id: str | None = None
         self.session_dir: str | None = None
         self.camera_override: dict = {}
+        self.ir_led_override: float | None = None   # IR LED % set in the Experiment tab
         self.trial_table: list = []
 
         # live-session bookkeeping (was module globals)

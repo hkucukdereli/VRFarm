@@ -48,6 +48,7 @@ DEFAULTS = {
 _lock = threading.RLock()
 _cache: dict | None = None
 _rigs_dir_override: Path | None = None
+_experiments_dir_override: Path | None = None
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -134,6 +135,17 @@ def set_rigs_dir(path) -> None:
 
 def rigs_dir() -> Path:
     return _rigs_dir_override or (ROOT / "rigs")
+
+
+def set_experiments_dir(path) -> None:
+    """Point the app at another experiments/ folder (tests use a scratch one: Deploy and Save
+    Experiment write the task YAML)."""
+    global _experiments_dir_override
+    _experiments_dir_override = Path(path).expanduser().resolve() if path else None
+
+
+def experiments_dir() -> Path:
+    return _experiments_dir_override or (ROOT / "experiments")
 
 
 def data_root() -> Path:

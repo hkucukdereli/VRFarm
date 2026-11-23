@@ -64,7 +64,8 @@ adaptive:
 # ── Camera exposure and IR illuminator (optional) ──
 # The Experiment tab's camera card writes this block at Deploy and at Save Experiment: the values
 # in its fields (Auto / ms / gain, and the IR slider on a rig with an ir_led device). A session
-# records with them. Without the block the fields start from the rig YAML's values.
+# records with them. Without the block the fields start from the rig YAML's values. Deploy also
+# writes them into the rig YAML where they differ.
 # devices:
 #   camera:
 #     auto_exposure: false

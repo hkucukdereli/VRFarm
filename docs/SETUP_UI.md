@@ -94,6 +94,12 @@ area is still empty — that is the moment to press it:
 `Save Rig` is the single persistence point. Pi edits, device assignments, pin numbers,
 calibration tables and geometry parameters all live in memory until you press it.
 
+One thing writes the rig YAML from outside this page: **Deploy** in the Experiment tab stores
+its camera card's exposure / gain and IR LED intensity there when they differ from the rig's
+([EXPERIMENT_UI.md](EXPERIMENT_UI.md#camera-controls)). This page takes those values at once
+(Log: *Deploy in the Experiment tab updated the rig YAML: …*), so a later Save Rig keeps them.
+A Setup page open in another browser window is not told: reload it before its next Save Rig.
+
 ---
 
 ## Pi Management
@@ -183,7 +189,7 @@ used (an IR LED Live / Stop, a device switched on or off).
 | **Resolution** | The encoded output size, downscaled from the sensor mode |
 | **FPS** / **Bit depth** | Frame rate and sensor bit depth. Higher bit depth costs bandwidth and caps the frame rate |
 | **Bitrate** / **Profile** | H.264 target bitrate and profile. The Pi 5 has no hardware encoder, so these directly drive CPU load — see [shepherd](../shepherd/README.md) |
-| **Auto exp** / **Exp ms** / **Gain** | Exposure. Manual fields grey out under Auto. These are the rig's values: a session records with the experiment's own (`devices: camera:`, set in the Experiment tab's camera card and written at Deploy), and the rig's are what that card starts from when the experiment has none |
+| **Auto exp** / **Exp ms** / **Gain** | Exposure. Manual fields grey out under Auto. These are the rig's values: a session records with the experiment's own (`devices: camera:`, set in the Experiment tab's camera card and written at Deploy), and the rig's are what that card starts from when the experiment has none. Deploy also writes the card's values back here when they differ, so after a Deploy the rig holds what the session records with |
 | **IR LED** | Only on a rig whose [IR illuminator](#ir-illuminator) is switched on and initialized: the intensity slider and number field of the IR LED card (one value — a change in either card shows in both). The stream never locks it: set the level while watching the preview. The label reads **IR LED ON** or **IR LED off**; lighting the LED stays with the IR LED card's **Live** |
 | **Quality** (*Experiment live view*) | Preview only — never affects the recorded file |
 
@@ -308,7 +314,7 @@ assigned to the **leader**.
 | Control | What it does |
 |---|---|
 | **I2C** | The DAC's address (`0x60`). Rig YAML; Save Rig, then Reinit |
-| **Intensity** slider + number field | 0–100 % of the driver's dimming range (not calibrated light; 0 % is the dimmest lit level, not off), in whole percent; a typed value outside the range is pulled to its end. **Save Rig** keeps it as the rig's `intensity_pct`. On an initialized device every change goes to the Pi at once — the slider while it is dragged, a typed value on Enter or Tab: the card answers `80 % = 2.10 V, LED ON`, or `… LED off (Live lights it)` while dark. Before Initialize it only edits the rig value. The Camera card shows the same pair once the LED is initialized |
+| **Intensity** slider + number field | 0–100 % of the driver's dimming range (not calibrated light; 0 % is the dimmest lit level, not off), in whole percent; a typed value outside the range is pulled to its end. **Save Rig** keeps it as the rig's `intensity_pct` (the Experiment tab's Deploy writes its camera card's IR value there too when it differs). On an initialized device every change goes to the Pi at once — the slider while it is dragged, a typed value on Enter or Tab: the card answers `80 % = 2.10 V, LED ON`, or `… LED off (Live lights it)` while dark. Before Initialize it only edits the rig value. The Camera card shows the same pair once the LED is initialized |
 | **Live** / **Stop** | Live lights the LED at the set intensity, for aiming and focusing with the Camera card's preview next to it; the card shows **LED ON** in red and the Log prints `IR LED ON at 60 % (DAC 1.7 V). 850 nm is invisible: never look into the LED.` Stop switches it off |
 
 - **Only Live lights the LED here.** Initialize and Reinit set the DAC to 0 V, make its

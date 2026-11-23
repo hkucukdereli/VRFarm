@@ -9,6 +9,7 @@ which Transfer used to do as a side effect); the UDP listener is no longer start
 """
 from __future__ import annotations
 import base64
+import math
 import os
 import tempfile
 import threading
@@ -23,7 +24,8 @@ from flask import Blueprint, Response, g, jsonify, request
 from shared.config import (load_task, save_task, make_session_id, register_session,
                            get_subject_history, photodiode_init_payload)
 from shared.config import validate_opto, rig_opto_device, opto_init_payload
-from shared.config import rig_ir_led_device, ir_led_init_payload
+from shared.config import rig_ir_led_device, ir_led_init_payload, save_rig_atomic
+from shared.config import load_rig as load_rig_file
 from shared.mjpeg_relay import relay
 from controller import settings
 from controller.registry import registry, RigState
@@ -61,11 +63,12 @@ def _upload_file(ip: str, port: int, local_path: str, remote_path: str):
 
 
 def _upload_task(rs: RigState, ip: str, port: int, remote_path: str):
-    """Upload THIS rig's task config as it stands in memory (what the page's /update_task and
-    /save_task just built), not the file on disk. The task YAML is shared by every rig that loads
-    it and Deploy reaches this step tens of seconds after the save (code upload and pi_api restart
-    come first): another rig's Save or Deploy of the same experiment in between would otherwise
-    put that rig's values, camera and IR LED included, on this rig's leader."""
+    """Upload THIS rig's task config: the copy Deploy read back from the experiment file right
+    after saving it (_save_task_file), not the file as it is on disk by now. The task YAML is
+    shared by every rig that loads it and Deploy reaches this step tens of seconds after the save
+    (code upload and pi_api restart come first): another rig's Save or Deploy of the same
+    experiment in between would otherwise put that rig's values, camera and IR LED included, on
+    this rig's leader."""
     fd, tmp = tempfile.mkstemp(prefix="vrfarm_task_", suffix=".yaml")
     os.close(fd)
     try:
@@ -76,6 +79,26 @@ def _upload_task(rs: RigState, ip: str, port: int, remote_path: str):
             os.unlink(tmp)
         except OSError:
             pass
+
+
+_task_file_lock = threading.Lock()   # one Save / Deploy at a time writes (and reads back) an experiment file
+
+
+def _save_task_file(rs: RigState, path=None, reload: bool = False) -> str:
+    """Save Experiment: stamp `last_saved` and write this rig's task config to its YAML (`path`
+    for Save As). With reload the file is read back at once and takes the place of the copy in
+    memory: Deploy's way, so what it ships is what the saved file holds. Returns the date."""
+    path = path or rs.task_path
+    today = date.today().isoformat()
+    with _task_file_lock:
+        rs.task_config["last_saved"] = today
+        save_task(rs.task_config, path)
+        if reload:
+            loaded = load_task(path)
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{Path(path).name} does not read back as an experiment")
+            rs.task_config = loaded
+    return today
 
 
 def _session_dir(rs: RigState, root: Path) -> Path:
@@ -149,6 +172,72 @@ def _ir_led_pct(rs: RigState, cfg: dict) -> float:
         except (TypeError, ValueError):
             continue
     return 50.0
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+_RIG_CAM_FIELDS = {   # key -> (name in the Deploy log, a value the card can hold, how it is shown)
+    "auto_exposure": ("auto exposure", lambda v: isinstance(v, bool), lambda v: "on" if v else "off"),
+    "exposure_ms": ("exposure", lambda v: _is_num(v) and v > 0, lambda v: f"{v:g} ms"),
+    "gain": ("gain", lambda v: _is_num(v) and v > 0, lambda v: f"{v:g}"),
+}
+
+
+def _rig_take_card_values(rig: dict, task: dict) -> tuple:
+    """Deploy keeps the rig YAML current with the camera card: exposure / gain and IR LED
+    intensity, as the experiment Deploy just saved carries them (`task`), replace the rig's own
+    values where they differ, so Setup's cards and an experiment without these keys start from
+    what this rig last deployed. Only for the devices the card shows on this rig (an enabled
+    camera; a usable IR LED, rig_ir_led_device) and only for a value the card can hold; anything
+    else is left alone with a warning. Changes `rig` in place, the caller writes the file.
+    Returns (changed, notes, warnings); changed = {"camera": {...}, "ir_led": {"intensity_pct": v}}
+    with only what differed."""
+    devices = (rig or {}).get("devices") or {}
+    changed, notes, warnings = {}, [], []
+
+    def task_dev(name):
+        d = ((task or {}).get("devices") or {}).get(name)
+        return d if isinstance(d, dict) else {}
+
+    def show(fmt, v):
+        try:
+            return fmt(v)
+        except (TypeError, ValueError):
+            return repr(v)
+
+    cam = devices.get("camera")
+    if isinstance(cam, dict) and cam.get("enabled"):
+        want = task_dev("camera")
+        for k, (label, valid, fmt) in _RIG_CAM_FIELDS.items():
+            v, old = want.get(k), cam.get(k, _CAM_EXPOSURE_DEFAULTS[k])
+            if v is None or (v == old and isinstance(v, bool) == isinstance(old, bool)):
+                continue
+            if not valid(v):
+                warnings.append(f"camera {label} {v!r} in the experiment is not a usable value: "
+                                f"the rig YAML keeps {show(fmt, old)}")
+                continue
+            cam[k] = v
+            changed.setdefault("camera", {})[k] = v
+            notes.append(f"camera {label} {show(fmt, old)} → {fmt(v)}")
+    ir = rig_ir_led_device(rig)
+    if ir is not None:
+        v, old = task_dev("ir_led").get("intensity_pct"), ir.get("intensity_pct", 50)
+
+        def pct(x):
+            return f"{x:g} %"
+
+        if v is None or (_is_num(old) and _is_num(v) and v == old):
+            pass
+        elif not (_is_num(v) and 0 <= v <= 100):
+            warnings.append(f"IR LED intensity {v!r} in the experiment is not a value 0 to 100: "
+                            f"the rig YAML keeps {show(pct, old)}")
+        else:
+            ir["intensity_pct"] = v
+            changed["ir_led"] = {"intensity_pct": v}
+            notes.append(f"IR LED {show(pct, old)} → {pct(v)}")
+    return changed, notes, warnings
 
 
 def _camera_ip(rs: RigState):
@@ -522,9 +611,7 @@ def save_task_route():
     rs: RigState = g.rs
     if rs.task_config is None or not rs.task_path:
         return jsonify({"error": "No task config loaded"}), 400
-    today = date.today().isoformat()
-    rs.task_config["last_saved"] = today
-    save_task(rs.task_config, rs.task_path)
+    today = _save_task_file(rs)
     return jsonify({"ok": True, "last_saved": today})
 
 
@@ -540,9 +627,7 @@ def save_task_as_route():
     if not safe:
         return jsonify({"error": "Invalid name"}), 400
     new_path = settings.experiments_dir() / f"{safe}.yaml"
-    today = date.today().isoformat()
-    rs.task_config["last_saved"] = today
-    save_task(rs.task_config, new_path)
+    today = _save_task_file(rs, new_path)
     rs.task_path = str(new_path)
     return jsonify({"ok": True, "last_saved": today, "name": safe})
 
@@ -551,10 +636,13 @@ def save_task_as_route():
 
 @bp.route("/deploy", methods=["POST"])
 def deploy():
-    """Upload code + configs, generate stims on the Leader, push them to the Follower(s)."""
+    """Save the experiment, then upload code + configs, generate stims on the Leader and push
+    them to the Follower(s). Deploy begins the way the Save button does: the task config (the
+    page sent its fields through /update_task just before) is written to the experiment YAML,
+    and Deploy goes on with that file as read back. The camera card's values in it (exposure /
+    gain, IR LED intensity) also go into the rig YAML when it holds something else."""
     rs: RigState = g.rs
-    rig, task = rs.config, rs.task_config
-    if not rig or not task:
+    if not rs.config or not rs.task_config or not rs.task_path:
         return jsonify({"error": "Config not loaded"}), 400
     if not rs.session_id:
         return jsonify({"error": "Session not configured"}), 400
@@ -562,18 +650,45 @@ def deploy():
         return jsonify({"error": "session is running"}), 409
     if not rs.try_busy("deploy"):
         return jsonify({"error": f"rig is busy ({rs.busy_kind})"}), 409
+    steps = []
+    wrote = {}     # what this Deploy saved, for the page: last_saved, task, rig_values
+    try:
+        wrote["last_saved"] = _save_task_file(rs, reload=True)
+        wrote["task"] = rs.task_config
+        steps.append(f"Saved experiment {Path(rs.task_path).name}; Deploy runs from the saved file")
+    except Exception as e:
+        rs.release_busy()
+        rs.logger.error(f"DEPLOY failed session={rs.session_id} error=experiment save: {e}")
+        return jsonify({"ok": False, "error": f"Could not save the experiment: {e}", "steps": steps})
+    task = rs.task_config
     # Optogenetics: the one server-side task check. An opto-enabled task needs an enabled opto
     # device on this rig's leader, windows within the rig's cap and a sane pattern — refused
     # BEFORE anything is uploaded (the engine would refuse at START otherwise).
-    opto_errors, opto_warnings = validate_opto(task, rig)
+    opto_errors, opto_warnings = validate_opto(task, rs.config)
     if opto_errors:
         rs.release_busy()
-        return jsonify({"ok": False, "error": "Opto: " + "; ".join(opto_errors), "steps": []}), 400
+        return jsonify({"ok": False, "error": "Opto: " + "; ".join(opto_errors), "steps": steps, **wrote}), 400
+    # The rig YAML follows the camera card. Compared with the FILE as it is now (step 1 uploads
+    # the file), and written before anything is uploaded.
+    try:
+        rig_file = load_rig_file(rs.path)
+        rig_values, notes, warnings = _rig_take_card_values(rig_file, task)
+        steps.extend("WARNING: " + w for w in warnings)
+        if rig_values:
+            save_rig_atomic(rig_file, rs.path)
+            registry.reload_config(rs.name)
+            wrote["rig_values"] = rig_values
+            steps.append(f"Rig YAML updated ({rs.path.name}): " + ", ".join(notes))
+            rs.logger.info(f"rig config saved by Deploy: {', '.join(notes)}")
+    except Exception as e:
+        rs.release_busy()
+        rs.logger.error(f"DEPLOY failed session={rs.session_id} error=rig config save: {e}")
+        return jsonify({"ok": False, "error": f"Could not update the rig YAML: {e}", "steps": steps, **wrote})
+    rig = rs.config
 
     api_port = rs.api_port
     leader = rs.leader()
     followers = rs.followers()
-    steps = []
     try:
         # 0. Upload code to Pis — the file list is shared/deploy_manifest.py.
         from shared.deploy_manifest import deploy_files
@@ -694,10 +809,10 @@ def deploy():
         rs.deployed = True
         rs.phase = "deployed"
         rs.logger.info(f"DEPLOY ok session={rs.session_id} steps={len(steps)}")
-        return jsonify({"ok": True, "steps": steps})
+        return jsonify({"ok": True, "steps": steps, **wrote})
     except Exception as e:
         rs.logger.error(f"DEPLOY failed session={rs.session_id} error={e}")
-        return jsonify({"ok": False, "error": str(e), "steps": steps})
+        return jsonify({"ok": False, "error": str(e), "steps": steps, **wrote})
     finally:
         rs.release_busy()
 

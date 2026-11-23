@@ -2,17 +2,20 @@
 """
 tools/smoke_multirig.py — two fake rigs on one machine, end to end, no Pi needed.
 
-Starts two tools/mock_pi.py (rigs `demo` and `demo2` from rigs/, on different API and
-command ports, both sending events to the controller's ONE UDP port) and controller/app.py,
-then drives both rigs through connect -> task -> session -> deploy -> go and checks that:
+Starts two tools/mock_pi.py (rigs `demo` and `demo2`, scratch copies of rigs/_demo_template.yaml
+and _demo2_template.yaml, on different API and command ports, both sending events to the
+controller's ONE UDP port) and controller/app.py, then drives both rigs through
+connect -> task -> session -> deploy -> go and checks that:
 
   * each rig's live event stream carries only its own trials (demux by the `rig` field,
     since every mock sender is 127.0.0.1),
   * both sessions end on their own and the fleet view shows both `ended`,
   * `reset` returns both rigs to `connected`,
-  * the camera card's values are task parameters: each rig's Deploy uploads its own experiment
-    values (also when the other rig saved the same file in between), GO starts the camera with
-    the deployed ones, and they are locked while a session runs,
+  * the camera card's values are task parameters: Deploy saves the experiment like the Save
+    button, runs from the file as saved and uploads this rig's own values (also when the other
+    rig saves the same file while it runs), writes them into the rig YAML where that holds
+    something else (and leaves the file alone otherwise), GO starts the camera with the deployed
+    ones, and they are locked while a session runs,
   * a datagram nobody owns is counted under unknown senders instead of vanishing.
 
     conda activate vrfarm
@@ -23,6 +26,7 @@ processes running afterwards so you can open the page).
 """
 from __future__ import annotations
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -41,7 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
 EVENT_PORT = 5592   # the scratch controller's event port — not 5571, where a real controller may listen
 
-RIGS = [  # name, api port, command port  (must match rigs/demo.yaml and rigs/demo2.yaml)
+RIGS = [  # name, api port, command port  (must match rigs/_demo_template.yaml and _demo2_template.yaml)
     ("demo", 5080, 5572),
     ("demo2", 5081, 5582),
 ]
@@ -156,8 +160,20 @@ def main():
         edir.mkdir()
         task = "smoke_task"
         shutil.copy(ROOT / "experiments" / "_template.yaml", edir / f"{task}.yaml")
+        # Scratch copies of the two mock rigs as well: Deploy writes the camera card's values into
+        # the rig YAML. demo2 gets an IR LED on its leader (the mock answers every device call).
+        import yaml
+        rdir = scratch / "rigs"
+        rdir.mkdir()
+        for name, _, _ in RIGS:
+            cfg = yaml.safe_load((ROOT / "rigs" / f"_{name}_template.yaml").read_text())
+            if name == "demo2":
+                cfg["devices"]["ir_led"] = {"type": "ir_led", "enabled": True, "i2c_address": "0x60",
+                                            "i2c_bus": 1, "intensity_pct": 50}
+                next(p for p in cfg["pis"] if p["role"] == "leader")["devices"].append("ir_led")
+            (rdir / f"{name}.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
         spawn("controller", [PY, "controller/app.py", "--port", str(args.port), "--no-browser",
-                             "--experiments-dir", str(edir)])
+                             "--rigs-dir", str(rdir), "--experiments-dir", str(edir)])
 
         ctl = Ctl(args.port)
         assert wait_http(ctl.base + "/api/rigs"), "controller did not come up"
@@ -169,20 +185,30 @@ def main():
         names = {r["name"] for r in rigs}
         check({"demo", "demo2"} <= names, f"rigs listed: {sorted(names)}")
 
-        import yaml
         today = date.today().strftime("%Y%m%d")
-        # the camera card's values, one set per rig (what each page sends at Deploy)
+        # the camera card's values, one set per rig (what each page sends at Save and at Deploy);
+        # demo2's card has the IR LED row too
         cam = {"demo": {"auto_exposure": False, "exposure_ms": 6.5, "gain": 2.5},
                "demo2": {"auto_exposure": False, "exposure_ms": 3.0, "gain": 4.0}}
+        ir = {"demo2": 70}
+        devs = {n: {"camera": cam[n], **({"ir_led": {"intensity_pct": ir[n]}} if n in ir else {})}
+                for n, _, _ in RIGS}
+        task_file = edir / f"{task}.yaml"
+
+        def task_devices():
+            return yaml.safe_load(task_file.read_text()).get("devices")
+
+        def rig_file(name):
+            return yaml.safe_load((rdir / f"{name}.yaml").read_text())
 
         def mock_calls(api_port, endpoint):
             """What this rig's mock Pi was sent on an endpoint since the last look."""
             calls = _http("GET", f"http://127.0.0.1:{api_port}/api/_calls?clear=1")["calls"]
             return [c for c in calls if c.get("endpoint") == endpoint]
 
-        # connect -> task -> session -> the camera card's values saved, per rig
+        # connect -> task -> session, per rig
         for i, (name, _, _) in enumerate(RIGS, start=1):
-            print(f"[{name}] connect / task / session / save")
+            print(f"[{name}] connect / task / session")
             r = ctl.rig(name, "/load_rig")
             check(r.get("all_pis_ok") is True, f"{name}: connect all_pis_ok ({r.get('error')})")
             r = ctl.rig(name, "/load_task", {"task": task})
@@ -190,25 +216,92 @@ def main():
             r = ctl.rig(name, "/update_session",
                         {"subject_id": f"MOCK{i}", "date": today, "session_num": 1, "notes": "smoke"})
             check(r.get("session_id") == f"MOCK{i}_{today}_001", f"{name}: session id {r.get('session_id')}")
-            r = ctl.rig(name, "/update_task", {"devices": {"camera": cam[name]}})
-            r2 = ctl.rig(name, "/save_task")
-            on_disk = (yaml.safe_load((edir / f"{task}.yaml").read_text()).get("devices") or {}).get("camera")
-            check(r.get("ok") and r2.get("ok") and on_disk == cam[name],
-                  f"{name}: camera values saved in the experiment YAML ({on_disk})")
-            r = ctl.rig(name, "/ir_led_level", {"intensity_pct": 40})
-            check("HTTP 400" in str(r.get("error")), f"{name}: no IR LED on this rig, the level is refused")
+            r = ctl.rig(name, "/ir_led_level", {"intensity_pct": 70})
+            if name in ir:
+                check(r.get("ok") is True and r.get("stored") == 70, f"{name}: IR LED level accepted ({r})")
+            else:
+                check("HTTP 400" in str(r.get("error")), f"{name}: no IR LED on this rig, the level is refused")
 
-        # deploy, per rig: the experiment file now holds demo2's values (it saved last)
+        # the fields reach the server through /update_task (Save and Deploy both start with it).
+        # demo presses Save; demo2 does not, so its values are Deploy's to save.
+        r = ctl.rig("demo", "/update_task", {"devices": devs["demo"]})
+        r2 = ctl.rig("demo", "/save_task")
+        check(r.get("ok") and r2.get("ok") and task_devices() == devs["demo"],
+              f"demo: Save Experiment writes the camera values to the experiment YAML ({task_devices()})")
+        r = ctl.rig("demo2", "/update_task", {"devices": devs["demo2"]})
+        check(r.get("ok") and task_devices() == devs["demo"],
+              "demo2: fields that were not saved are not in the experiment YAML")
+        rig_before = {n: rig_file(n) for n, _, _ in RIGS}
+
+        def deploy(name, api_port, between=None):
+            """Deploy `name` and check what it saved and sent. `between` runs as soon as Deploy
+            has written the experiment file, while the rest of Deploy is still under way.
+            Returns the Deploy answer."""
+            mock_calls(api_port, "")
+            stamp = task_file.stat().st_mtime_ns
+            out = {}
+            t = threading.Thread(target=lambda: out.update(r=ctl.rig(name, "/deploy", timeout=180)))
+            t.start()
+            if between:
+                while t.is_alive() and task_file.stat().st_mtime_ns == stamp:
+                    time.sleep(0.01)
+                out["alive"] = t.is_alive()
+                between()
+            t.join()
+            r = out["r"]
+            check(r.get("ok") is True, f"{name}: deploy ({r.get('error')})")
+            steps = [str(s) for s in r.get("steps") or []]
+            plan = [s for s in steps if s.startswith("Trials per location")]
+            check(len(plan) == 1, f"{name}: Deploy log counts the plan per location ({plan})")
+            check(steps[:1] == [f"Saved experiment {task}.yaml; Deploy runs from the saved file"]
+                  and r.get("last_saved") == date.today().isoformat(),
+                  f"{name}: Deploy saves the experiment first ({steps[:1]}, {r.get('last_saved')})")
+            check(((r.get("task") or {}).get("devices")) == devs[name],
+                  f"{name}: Deploy runs from the experiment as it saved it ({(r.get('task') or {}).get('devices')})")
+            ups = mock_calls(api_port, "upload")
+            up = [c for c in ups if c.get("path") == f"experiments/{task}.yaml"]
+            sent = (yaml.safe_load(up[0]["text"]) if len(up) == 1 else {}).get("devices")
+            check(sent == devs[name], f"{name}: Deploy uploaded this rig's own camera / IR LED values ({sent})")
+            out["rig_uploads"] = [c.get("devices") for c in ups if c.get("path") == f"rigs/{name}.yaml"]
+            return r, steps, out
+
         for name, api_port, _ in RIGS:
             print(f"[{name}] deploy")
-            mock_calls(api_port, "")
-            r = ctl.rig(name, "/deploy", timeout=180)
-            check(r.get("ok") is True, f"{name}: deploy ({r.get('error')})")
-            plan = [s for s in r.get("steps") or [] if str(s).startswith("Trials per location")]
-            check(len(plan) == 1, f"{name}: Deploy log counts the plan per location ({plan})")
-            up = [c for c in mock_calls(api_port, "upload") if c.get("path") == f"experiments/{task}.yaml"]
-            sent = ((yaml.safe_load(up[0]["text"]) if len(up) == 1 else {}).get("devices") or {}).get("camera")
-            check(sent == cam[name], f"{name}: Deploy uploaded this rig's own camera values ({sent})")
+            if name == "demo":
+                # the other rig saves the same experiment file while this Deploy runs
+                r, steps, out = deploy(name, api_port, between=lambda: ctl.rig("demo2", "/save_task"))
+                check(out.get("alive") and task_devices() == devs["demo2"],
+                      f"{name}: the other rig saved the experiment during this Deploy ({task_devices()})")
+            else:
+                r, steps, out = deploy(name, api_port)
+                on_disk = yaml.safe_load(task_file.read_text())
+                check(on_disk.get("devices") == devs[name] and r.get("task") == on_disk,
+                      f"{name}: Deploy wrote the unsaved fields to the experiment YAML ({on_disk.get('devices')})")
+            # the rig YAML: only what differed from it, nothing else touched
+            expect = {"camera": {k: v for k, v in cam[name].items()
+                                 if rig_before[name]["devices"]["camera"].get(k) != v}}
+            if name in ir:
+                expect["ir_led"] = {"intensity_pct": ir[name]}
+            check(r.get("rig_values") == expect,
+                  f"{name}: Deploy reports what it wrote to the rig YAML ({r.get('rig_values')})")
+            line = [s for s in steps if s.startswith(f"Rig YAML updated ({name}.yaml): ")]
+            check(len(line) == 1, f"{name}: Deploy log names the rig YAML change ({line})")
+            now, patched = rig_file(name), copy.deepcopy(rig_before[name])
+            for dev, kv in expect.items():
+                patched["devices"][dev].update(kv)
+            check(now == patched and now != rig_before[name],
+                  f"{name}: the rig YAML holds the card's values, everything else as before")
+            check("ir_led" in now["devices"] if name in ir else "ir_led" not in now["devices"],
+                  f"{name}: IR LED block only on the rig that has one")
+            check(len(out["rig_uploads"]) == 2 and all(u == now["devices"] for u in out["rig_uploads"]),
+                  f"{name}: both Pis got the updated rig YAML ({len(out['rig_uploads'])} uploads)")
+            if name == "demo2":
+                # nothing changed since: Deploy saves the experiment again, the rig YAML is left alone
+                stamp = (rdir / f"{name}.yaml").stat().st_mtime_ns
+                r, steps, out = deploy(name, api_port)
+                check("rig_values" not in r and not [s for s in steps if s.startswith("Rig YAML updated")]
+                      and (rdir / f"{name}.yaml").stat().st_mtime_ns == stamp and rig_file(name) == now,
+                      f"{name}: a Deploy with the same values does not rewrite the rig YAML")
             # a change after Deploy is not what the session records with
             r = ctl.rig(name, "/camera_controls", {"auto_exposure": False, "exposure_ms": 9, "gain": 1})
             check(r.get("ok") is True, f"{name}: exposure change before GO accepted")

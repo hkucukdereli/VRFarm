@@ -428,7 +428,7 @@
           <div class="box-header">
             <h3><label style="margin:0; display:inline-flex; align-items:center; gap:4px; cursor:pointer;"><input type="checkbox" id="cb-camera" checked> Camera</label></h3>
             <div id="cam-exp" style="display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px 8px; margin-left:auto; margin-right:8px; font-size:11px; color:#bcd;"
-                 title="Camera exposure/gain and IR LED intensity — live-adjustable before GO, locked during a session. Deploy and Save Experiment write them into the experiment YAML (devices: camera / ir_led); a loaded experiment that has them sets these fields, the rig YAML fills in the rest.">
+                 title="Camera exposure/gain and IR LED intensity — live-adjustable before GO, locked during a session. Deploy and Save Experiment write them into the experiment YAML (devices: camera / ir_led); Deploy also updates the rig YAML where it differs. A loaded experiment that has them sets these fields, the rig YAML fills in the rest.">
               <label style="margin:0; display:inline-flex; align-items:center; gap:3px; cursor:pointer;">
                 <input type="checkbox" id="exp-auto" onchange="onExpAutoToggle(this.checked)"> Auto</label>
               <label style="margin:0; display:inline-flex; align-items:center; gap:3px;">ms
@@ -1346,22 +1346,22 @@ async function deployExperiment() {
   const btn = document.getElementById('btn-deploy');
   btn.textContent = 'Deploying...';
   try {
-    // Save task params to YAML before deploy
+    // Deploy is Save Experiment first: the fields go to the server, which writes the experiment
+    // YAML, reads that file back and deploys what it holds. The camera card's values also go
+    // into the rig YAML when they differ from it (data.rig_values).
     const fields = collectTaskFields();
     await fetch(api('/update_task'), {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(fields)
     });
-    const saveR = await fetch(api('/save_task'), {method: 'POST'});
-    const saveData = await saveR.json();
-    if (saveData.ok) {
-      document.getElementById('task-last-saved').textContent = 'Last saved: ' + (saveData.last_saved || '--');
-    }
     await updateSession();
     log('Deploying...');
     const r = await fetch(api('/deploy'), {method: 'POST'});
     const data = await r.json();
     (data.steps || []).forEach(s => log('  ' + s));
+    if (data.last_saved) document.getElementById('task-last-saved').textContent = 'Last saved: ' + data.last_saved;
+    if (data.task && config) config.task = data.task;      // the experiment as the saved file holds it
+    if (data.rig_values) _rigValuesWritten(data.rig_values);
     if (data.ok) {
       try {
         const tt = await fetch(api('/trial_table'));
@@ -1928,6 +1928,20 @@ function _seedCamFields(fromRig) {
   if (vi !== null) _setIrFields(vi);
   updateButtons();   // sync enabled/disabled (auto hides the manual fields; a run locks everything)
   if (config && config.rig && _camFieldsShown()) { _pushCamExp(); _pushIr(); }
+}
+
+// Deploy wrote these camera / IR LED values into the rig YAML ({camera: {...}, ir_led:
+// {intensity_pct}}, only what differed): keep this page's copy of the rig current and tell the
+// shell, which passes them to this rig's Setup page — its Save Rig posts its whole copy of the
+// rig and would otherwise put the old values back.
+function _rigValuesWritten(vals) {
+  const devs = config && config.rig && config.rig.devices;
+  if (devs) {
+    for (const [name, kv] of Object.entries(vals)) {
+      if (devs[name] && typeof devs[name] === 'object') Object.assign(devs[name], kv);
+    }
+  }
+  try { if (window.parent !== window) window.parent.postMessage({type: 'vrfarm:rig-values', rig: RIG, values: vals}, '*'); } catch (e) {}
 }
 
 // The experiment's `devices:` block as Deploy and Save write it: what the loaded experiment has

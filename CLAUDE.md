@@ -208,11 +208,29 @@ an IR LED, the IR slider + number. Free and live while the preview runs before D
 Save Experiment / Save As) writes them to the experiment YAML as `devices: camera: {auto_exposure,
 exposure_ms, gain}` and `devices: ir_led: intensity_pct`; a change after Deploy sets the page back
 to Connected; locked during a session (`/camera_controls` and `/ir_led_level` answer 409). The
-fields start from the loaded experiment, else the rig YAML (which this page never writes). The
-session's camera start (`_go`, and a `/camera_start` that arrives while running) takes the deployed
-values first; the engine reads `devices.ir_led` from the deployed YAML as before. Deploy uploads the
-rig's in-memory task (`_upload_task`), not the file on disk, so two rigs on one experiment file each
-get their own values. Controller-only change: no Deploy needed for the code, an app restart is.
+fields start from the loaded experiment, else the rig YAML. The session's camera start (`_go`, and a
+`/camera_start` that arrives while running) takes the deployed values first; the engine reads
+`devices.ir_led` from the deployed YAML as before. Controller-only change: no Deploy needed for the
+code, an app restart is.
+
+**Deploy saves the experiment first and keeps the rig YAML current with the camera card**
+(2026-11-23, `controller/experiment.py` `deploy`). Deploy begins as the Save button does
+(`_save_task_file`: stamps `last_saved`, writes the experiment YAML, reads it back) and runs from the
+file as read back (Log: `Saved experiment <name>.yaml; Deploy runs from the saved file`). That copy is
+what `_upload_task` ships, not the file as it is on disk tens of seconds later, so two rigs on one
+experiment file each get their own values. Then `_rig_take_card_values` compares the saved
+experiment's `devices.camera` `auto_exposure` / `exposure_ms` / `gain` and `devices.ir_led.intensity_pct`
+with the rig FILE as it is now and writes the ones that differ (`save_rig_atomic`; only for an enabled
+camera and a usable IR LED; a value the card cannot hold is a `WARNING:` step and the rig keeps its
+own; nothing differs → the file is not rewritten). It is written before the upload, so both Pis get
+it; Log: `Rig YAML updated (cheddar.yaml): camera exposure 10 ms → 6.5 ms, IR LED 50 % → 80 %`. Save /
+Save As never touch the rig YAML. The rig's Setup page in the same window takes the values
+(`vrfarm:rig-values`, relayed by `shell.js`), so its next Save Rig does not put the old ones back; a
+Setup page in another browser window is not told and must be reloaded first. Both files stay written
+when a later Deploy step fails. **The experiment's values come first when the card is filled**, so an
+experiment that carries a `devices:` block brings its values to any rig that loads it, and that rig's
+Deploy writes them into its rig YAML — over a value saved in Setup since, or tuned for that rig, unless
+the card is corrected before Deploy (the Log line names every change).
 
 Several rigs run side by side: each loaded rig is a sub-tab of Setup and Experiment, and a rig
 **group** (Network tab) loads several at once. Rigs do NOT need different ports: the controller

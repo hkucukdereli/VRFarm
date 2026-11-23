@@ -1147,6 +1147,61 @@ def test_controller(api: PiApi):
     check(_ir_led_pct(rs, {}) == 100.0 and _cam_exposure(rs, None, for_session=True)["exposure_ms"] == 3,
           "an out-of-range IR value is clamped; an empty `camera:` block is no block")
 
+    # Deploy and the rig YAML: the card's values in the experiment it saved replace the rig's own
+    from controller.experiment import _rig_take_card_values
+
+    def a_rig(cam, ir, leader=("camera", "ir_led")):
+        return {"pis": [{"role": "leader", "devices": list(leader)}],
+                "devices": {k: v for k, v in (("camera", cam), ("ir_led", ir)) if v is not None}}
+
+    cam0 = {"type": "camera", "enabled": True, "auto_exposure": False, "exposure_ms": 5, "gain": 2, "fps": 60}
+    ir0 = {"type": "ir_led", "enabled": True, "i2c_address": "0x60", "intensity_pct": 60}
+    r = a_rig(dict(cam0), dict(ir0))
+    got = _rig_take_card_values(r, {"devices": {
+        "camera": {"auto_exposure": False, "exposure_ms": 8, "gain": 2.0},
+        "ir_led": {"intensity_pct": 70, "on_during_session": True}}})
+    check(got == ({"camera": {"exposure_ms": 8}, "ir_led": {"intensity_pct": 70}},
+                  ["camera exposure 5 ms → 8 ms", "IR LED 60 % → 70 %"], [])
+          and r["devices"] == {"camera": {**cam0, "exposure_ms": 8}, "ir_led": {**ir0, "intensity_pct": 70}},
+          f"Deploy -> rig YAML: only the values that differ are taken, nothing else of the experiment ({got})")
+    r = a_rig(dict(cam0), dict(ir0))
+    same = [_rig_take_card_values(r, t) for t in (
+        None, {}, {"devices": None}, {"devices": {"camera": None, "ir_led": {"on_during_session": False}}},
+        {"devices": {"camera": {"auto_exposure": False, "exposure_ms": 5.0, "gain": 2, "exposure_us": 1},
+                     "ir_led": {"intensity_pct": 60.0}}})]
+    check(all(g == ({}, [], []) for g in same) and r == a_rig(cam0, ir0),
+          "Deploy -> rig YAML: equal values (5 and 5.0 alike) or none in the experiment change nothing")
+    r = a_rig({"type": "camera", "enabled": True}, {"type": "ir_led"})
+    got = _rig_take_card_values(r, {"devices": {"camera": {"auto_exposure": True, "exposure_ms": 10, "gain": 1},
+                                                "ir_led": {"intensity_pct": 50}}})
+    got2 = _rig_take_card_values(r, {"devices": {"camera": {"auto_exposure": False}, "ir_led": {"intensity_pct": 0}}})
+    check(got == ({}, [], []) and got2[0] == {"camera": {"auto_exposure": False}, "ir_led": {"intensity_pct": 0}}
+          and got2[1] == ["camera auto exposure on → off", "IR LED 50 % → 0 %"]
+          and r["devices"] == {"camera": {"type": "camera", "enabled": True, "auto_exposure": False},
+                               "ir_led": {"type": "ir_led", "intensity_pct": 0}},
+          f"Deploy -> rig YAML: a key the rig lacks counts as its default ({got2})")
+    want = {"devices": {"camera": {"exposure_ms": 8}, "ir_led": {"intensity_pct": 70}}}
+    untouched = [a_rig({**cam0, "enabled": False}, {**ir0, "enabled": False}),
+                 a_rig(dict(cam0), dict(ir0), leader=("camera",)),
+                 a_rig(dict(cam0), {**ir0, "type": "other"})]
+    got = [_rig_take_card_values(u, want) for u in untouched]
+    check(got[0] == ({}, [], []) and untouched[0]["devices"]["camera"]["exposure_ms"] == 5
+          and all(g[0] == {"camera": {"exposure_ms": 8}} for g in got[1:])
+          and all(u["devices"]["ir_led"]["intensity_pct"] == 60 for u in untouched),
+          "Deploy -> rig YAML: a disabled camera, an IR LED that is disabled or not on the leader stay as they are")
+    r = a_rig(dict(cam0), dict(ir0))
+    bad = [({"camera": {"exposure_ms": "fast"}}, "exposure"), ({"camera": {"exposure_ms": 0}}, "exposure"),
+           ({"camera": {"exposure_ms": True}}, "exposure"), ({"camera": {"gain": float("nan")}}, "gain"),
+           ({"camera": {"gain": -1}}, "gain"), ({"camera": {"auto_exposure": 0}}, "auto exposure"),
+           ({"camera": {"auto_exposure": "yes"}}, "auto exposure"),
+           ({"ir_led": {"intensity_pct": 250}}, "IR LED"), ({"ir_led": {"intensity_pct": "70"}}, "IR LED"),
+           ({"ir_led": {"intensity_pct": True}}, "IR LED")]
+    got = [(_rig_take_card_values(r, {"devices": d}), word) for d, word in bad]
+    check(all(g[0] == {} and g[1] == [] and len(g[2]) == 1 and word in g[2][0] and "keeps" in g[2][0]
+              for g, word in got) and r == a_rig(cam0, ir0),
+          "Deploy -> rig YAML: a value the card cannot hold is a warning, the rig keeps its own "
+          f"({[g[2] for g, _ in got if len(g[2]) != 1 or g[0]]})")
+
     procs, logs = [], []
 
     def spawn(name, argv, **env):

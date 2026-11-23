@@ -197,11 +197,13 @@ Photodiode) — all checked by default. Read at **GO**:
 ### Step 6 — Deploy
 
 Click **Deploy**. This:
-1. Uploads the current code + configs to both Pis and restarts `pi_api`.
-2. Re-initializes the projector on the Follower.
-3. Leader generates the stimulus plan (applying the warp/intensity correction).
-4. Leader pushes the stim NPZ to the Follower.
-5. Controller renders thumbnails for preview.
+1. Saves the experiment YAML, as **Save** does, and runs from the saved file. Where the camera
+   card's exposure / gain or IR intensity differ from the rig YAML's, it updates the rig YAML too.
+2. Uploads the current code + configs to both Pis and restarts `pi_api`.
+3. Re-initializes the projector on the Follower.
+4. Leader generates the stimulus plan (applying the warp/intensity correction).
+5. Leader pushes the stim NPZ to the Follower.
+6. Controller renders thumbnails for preview.
 
 **GO enables only after a successful deploy**, and one GO is spent per Deploy — after a
 session you must Deploy again before you can start another.
@@ -371,7 +373,8 @@ controller drives the pins LOW again at teardown; **the Pi is not an interlock**
 Written by the Experiment tab: **Deploy**, **Save** and **Save As** store the camera card's
 `Auto` / `ms` / `gain` fields here, and the session records with them
 ([EXPERIMENT_UI.md](EXPERIMENT_UI.md#camera-controls)). Without the block the fields start from
-the rig YAML's `devices.camera`.
+the rig YAML's `devices.camera`. Deploy also writes the three values into the rig YAML's
+`devices.camera` when they differ, so the rig holds what it last deployed.
 
 ```yaml
 devices:
@@ -394,7 +397,8 @@ Resolution, frame rate, bit depth and bitrate stay rig settings (Setup tab → C
 Only read on a rig whose leader has the `ir_led` device ([IR_LED.md](IR_LED.md)). Without the
 block the LED is on for the whole session at the rig's intensity. `intensity_pct` is the
 camera card's **IR** field in the Experiment tab, written at Deploy, Save and Save As like the
-camera values above; `on_during_session` has no field — write it in the YAML file, the page
+camera values above (and by Deploy into the rig YAML's `devices.ir_led.intensity_pct` when it
+differs); `on_during_session` has no field — write it in the YAML file, the page
 keeps it.
 
 ```yaml

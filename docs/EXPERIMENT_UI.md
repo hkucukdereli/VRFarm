@@ -133,8 +133,12 @@ run with any of the first three blank and focuses the offending field.
 
 ![Deployed, with the step log](images/exp-06-deployed.png)
 
-**Deploy** saves the task YAML (the [camera card's](#camera-controls) values included), then uploads code and configs to both Pis, restarts
-`pi_api`, re-initializes the projector, generates the stimulus plan on the Leader, pushes
+**Deploy** begins as **Save** does: every field of the page, the [camera card's](#camera-controls)
+values included, is written to the experiment YAML, *Last saved* shows today's date, and Deploy runs
+from that file as saved — the Log's first line is `Saved experiment <name>.yaml; Deploy runs from the
+saved file`. Where the camera card's exposure, gain or IR intensity differ from the rig YAML's, Deploy
+updates the rig YAML too ([Camera controls](#camera-controls)). Then it uploads code and configs to
+both Pis, restarts `pi_api`, re-initializes the projector, generates the stimulus plan on the Leader, pushes
 the NPZ to the Follower and downloads the trial table. Each step appears in the Log, and one line
 counts the plan — `Trials per location (contrast 300/40/15 %): -80°: 75 (26/25/24) · 80°: 75
 (25/25/25)` — so an uneven split between locations is seen before GO.
@@ -267,6 +271,13 @@ The camera card's header holds `Auto` / `ms` / `gain` and, on a rig with an
   ([EXPERIMENT_PROTOCOL.md](EXPERIMENT_PROTOCOL.md#devices-camera--exposure-and-gain-optional)).
   **Save** and **Save As** write them too. The session records with these values and the
   engine lights the LED at this intensity.
+- **Deploy also updates the rig YAML.** Where the saved values differ from the rig's own
+  (`devices.camera`: `auto_exposure`, `exposure_ms`, `gain`; `devices.ir_led.intensity_pct`),
+  Deploy writes them into the rig YAML before the upload, so both Pis get them and the Setup
+  tab's Camera and IR LED cards show them. The Log names each change: `Rig YAML updated
+  (cheddar.yaml): camera exposure 10 ms → 6.5 ms, IR LED 50 % → 80 %`. Nothing else in the
+  rig YAML changes, and a Deploy with nothing new leaves the file alone. **Save** and
+  **Save As** write the experiment YAML only.
 - **A change after Deploy** sets the page back to Connected (GO greyed) and the Log says
   *Camera / IR LED setting changed after Deploy — re-Deploy before GO.*
 - **During a session** all of them are locked (the server answers 409). They are free again
@@ -275,8 +286,14 @@ The camera card's header holds `Auto` / `ms` / `gain` and, on a rig with an
 Where the fields get their values: at **Load Rig** each field takes the loaded experiment's
 value, else the rig YAML's (`devices.camera`, `devices.ir_led.intensity_pct` — what the Setup
 tab's cards save). **Load Experiment** sets the fields that experiment carries and leaves the
-others. The rig YAML is never written from here. The exposure is capped at one frame period
-(20 ms at 50 fps).
+others. The exposure is capped at one frame period (20 ms at 50 fps).
+
+Because the experiment's values come first, an experiment that already carries them brings them
+to any rig that loads it, and that rig's Deploy then writes them into its rig YAML — also over a
+value saved in the Setup tab since. When an experiment was last deployed on another rig, or the
+exposure was changed in Setup, check the card before Deploy; the `Rig YAML updated` line shows
+what changed. The rig's Setup page in the same browser window takes the new values at once; one
+open in another window has to be reloaded, or its next **Save Rig** puts its old values back.
 
 **⟳ Reset** rebinds the sensor driver on the Pi and restarts the preview; use it if the feed
 freezes.

@@ -28,7 +28,7 @@ GPIO and no PWM: the light is steady, so it cannot beat against the camera's fra
 | Where | What | Edited in |
 |---|---|---|
 | Rig YAML `devices.ir_led` | `i2c_address` (`0x60`), `i2c_bus` (1), `intensity_pct` (50); optional `curve`, and the board constants `v_min` (0.5), `v_max` (2.5), `dac_vdd` (3.3) | Setup tab → **IR Illuminator** card (address, intensity); the rest in the YAML |
-| Task YAML `devices: ir_led:` (optional) | `intensity_pct` — this task's intensity instead of the rig's; `on_during_session` (default true) | `intensity_pct`: Experiment tab → camera card → **IR** (slider + number), written at Deploy and Save Experiment. `on_during_session`: the YAML file; the page keeps it |
+| Task YAML `devices: ir_led:` (optional) | `intensity_pct` — this task's intensity instead of the rig's; `on_during_session` (default true) | `intensity_pct`: Experiment tab → camera card → **IR** (slider + number), written at Deploy and Save Experiment; Deploy also writes it to the rig YAML's `intensity_pct` when the two differ. `on_during_session`: the YAML file; the page keeps it |
 | `engine/leader.py`, `pi_api/api.py`, `controller/` | when the LED is lit (below) | — |
 
 **The LED is off unless something asks for light**: a session, the Setup card's **Live**, or the
@@ -161,8 +161,11 @@ confirm it stays dark through the boot.
   preview runs is written to the DAC at once; **Deploy** (and Save Experiment) writes the value
   into the experiment YAML, which is what the engine reads at START. A change after Deploy needs
   a re-Deploy (GO greys out), and during a session the field is locked (`/ir_led_level` answers
-  409). The rig YAML's `intensity_pct` is not changed from there: it stays the value of the Setup
-  cards and of experiments that carry none.
+  409). **Deploy also writes the value into the rig YAML's `intensity_pct`** when the two differ
+  (Log: `Rig YAML updated (<rig>.yaml): IR LED 50 % → 80 %`), so the Setup cards, and an
+  experiment that carries no value, start from what this rig last deployed. Save Experiment
+  does not touch the rig YAML. An experiment that carries a value brings it to any rig that
+  loads it: check the field before Deploy when the rigs need different intensities.
 - **During a session the engine owns the LED.** `/api/init_ir_led` and `/api/monitor_ir_led`
   answer 409 (*a session is running — the engine owns the IR LED*) while pi_api's engine runs: a
   second instance would start by writing 0 V and darken the video. The Setup card cannot change

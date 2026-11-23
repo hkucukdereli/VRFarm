@@ -3905,9 +3905,26 @@ async function quitApp() {
 }
 
 // ── shell integration ──
+// The Experiment tab's Deploy wrote camera / IR LED values into the rig YAML (only what differed
+// from it). Take them into this page's copy of the rig: Save Rig posts that whole copy, so a
+// stale one would put the old values back. Whatever else was edited here and not saved stays.
+function rigValuesFromDeploy(vals) {
+  if (!rig || !rig.devices || !vals) return;
+  const got = [];
+  for (const [name, kv] of Object.entries(vals)) {
+    if (!rig.devices[name] || !kv || typeof kv !== 'object') continue;
+    Object.assign(rig.devices[name], kv);
+    got.push(...Object.entries(kv).map(([k, v]) => `${name}.${k} = ${v}`));
+  }
+  if (!got.length) return;
+  renderDeviceList();
+  log('Deploy in the Experiment tab updated the rig YAML: ' + got.join(', '));
+}
+
 // Hidden frames must not stream camera video; the shell tells us when we are shown/hidden.
 window.addEventListener('message', ev => {
   const m = ev.data || {};
+  if (m.type === 'vrfarm:rig-values') { rigValuesFromDeploy(m.values); return; }
   if (m.type !== 'vrfarm:visible') return;
   pdDebug.paused = !m.visible;        // the Debug window asks the Pi nothing while hidden
   document.querySelectorAll('img').forEach(img => {

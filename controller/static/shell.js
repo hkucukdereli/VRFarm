@@ -190,6 +190,11 @@ window.addEventListener('message', ev => {
   } else if (m.type === 'vrfarm:rig-saved' && m.rig) {
     const f = frames[frameKey('experiment', m.rig)];
     if (f) post(f, {type: 'vrfarm:reload-config', rig: m.rig});
+  } else if (m.type === 'vrfarm:rig-values' && m.rig) {
+    // The other way round: an Experiment tab's Deploy wrote camera / IR LED values into the rig
+    // YAML; the rig's Setup page (when open) takes them into its copy of the rig.
+    const f = frames[frameKey('setup', m.rig)];
+    if (f) post(f, m);
   } else if (m.type === 'vrfarm:open' && m.tab) {
     if (m.rig) openRig(m.tab, m.rig);
     showTab(m.tab);

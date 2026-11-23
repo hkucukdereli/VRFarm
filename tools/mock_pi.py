@@ -62,8 +62,9 @@ TRIALS = [{"trial": i, "block": 0, "iti_s": ITI_S, "prestim_s": 0.3, "poststim_s
 # ── fake pi_api: answer OK to everything the controller asks ──
 
 # What the controller sent, for the tests: every POST with its JSON body, and for an upload its
-# destination path plus the text of an experiment YAML (GET /api/_calls; ?clear=1 empties the
-# list afterwards). The last 500 are kept.
+# destination path plus the text of an experiment YAML or the `devices:` block of a rig YAML (not
+# its text: a rig YAML carries the Slack webhook). GET /api/_calls; ?clear=1 empties the list
+# afterwards. The last 500 are kept.
 _calls = []
 _calls_lock = threading.Lock()
 
@@ -79,9 +80,17 @@ def _record_call():
     f = request.files.get("file")
     if f is not None:
         entry["path"] = request.form.get("path", f.filename)
-        if str(entry["path"]).startswith("experiments/"):
-            entry["text"] = f.read().decode("utf-8", "replace")
+        if str(entry["path"]).startswith(("experiments/", "rigs/")):
+            text = f.read().decode("utf-8", "replace")
             f.seek(0)
+            if str(entry["path"]).startswith("experiments/"):
+                entry["text"] = text
+            else:
+                try:
+                    import yaml
+                    entry["devices"] = (yaml.safe_load(text) or {}).get("devices")
+                except Exception as e:
+                    entry["devices"] = f"unreadable: {e}"
     with _calls_lock:
         _calls.append(entry)
         del _calls[:-500]

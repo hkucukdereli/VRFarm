@@ -374,7 +374,8 @@ Slack comes from the rig YAML's `slack:` block (`enabled` + `webhook_url`).
 - **IR illuminator** (`devices/ir_led.py`, rig `devices.ir_led`, 2026-11-18; ported from `dev-catchme`):
   the camera's 850 nm LED on the IRDriver board, an MCP4725 DAC at `0x60` on the leader's I2C-1 (one
   Qwiic cable, no GPIO; DAC 0 V = off, 0.5–2.5 V = 0–100 % of the driver's dimming range). Off after
-  Load Rig / Initialize; lit by the Setup card's **Live** (the intensity slider is a live parameter),
+  Load Rig / Initialize; lit by the Setup card's **Live** (the intensity is a live parameter: slider +
+  number field, the same pair in the Camera card once the LED is initialized, also while it streams),
   by the Experiment tab's camera preview (`/camera_start` → `/api/monitor_ir_led`), and by the engine
   from START (before the grace period) to the session end — the camera starts ~1.5 s earlier, so a
   video opens dark. A board that fails at START does **not** stop the session (Log + Slack: the video

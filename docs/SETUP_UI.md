@@ -174,7 +174,8 @@ itself keeps its alphabetical order.
 
 Stream settings are locked while streaming — press **Stop** to change them. `Exp ms` is
 clamped to `1000/fps`, and the frame rate is clamped to the sensor's ceiling so you cannot
-over-request one and silently under-deliver.
+over-request one and silently under-deliver. The preview keeps running while other cards are
+used (an IR LED Live / Stop, a device switched on or off).
 
 | Control | What it sets |
 |---|---|
@@ -183,6 +184,7 @@ over-request one and silently under-deliver.
 | **FPS** / **Bit depth** | Frame rate and sensor bit depth. Higher bit depth costs bandwidth and caps the frame rate |
 | **Bitrate** / **Profile** | H.264 target bitrate and profile. The Pi 5 has no hardware encoder, so these directly drive CPU load — see [shepherd](../shepherd/README.md) |
 | **Auto exp** / **Exp ms** / **Gain** | Exposure. Manual fields grey out under Auto |
+| **IR LED** | Only on a rig whose [IR illuminator](#ir-illuminator) is switched on and initialized: the intensity slider and number field of the IR LED card (one value — a change in either card shows in both). The stream never locks it: set the level while watching the preview. The label reads **IR LED ON** or **IR LED off**; lighting the LED stays with the IR LED card's **Live** |
 | **Quality** (*Experiment live view*) | Preview only — never affects the recorded file |
 
 The grey line under the controls is derived live from those settings — field of view
@@ -306,12 +308,13 @@ assigned to the **leader**.
 | Control | What it does |
 |---|---|
 | **I2C** | The DAC's address (`0x60`). Rig YAML; Save Rig, then Reinit |
-| **Intensity** slider | 0–100 % of the driver's dimming range (not calibrated light; 0 % is the dimmest lit level, not off). **Save Rig** keeps it as the rig's `intensity_pct`. On an initialized device every move goes to the Pi at once: the card answers `80 % = 2.10 V, LED ON`, or `… LED off (Live lights it)` while dark. Before Initialize it only edits the rig value |
-| **Live** / **Stop** | Live lights the LED at the slider's value, for aiming and focusing with the Camera card's preview next to it; the card shows **LED ON** in red and the Log prints `IR LED ON at 60 % (DAC 1.7 V). 850 nm is invisible: never look into the LED.` Stop switches it off |
+| **Intensity** slider + number field | 0–100 % of the driver's dimming range (not calibrated light; 0 % is the dimmest lit level, not off), in whole percent; a typed value outside the range is pulled to its end. **Save Rig** keeps it as the rig's `intensity_pct`. On an initialized device every change goes to the Pi at once — the slider while it is dragged, a typed value on Enter or Tab: the card answers `80 % = 2.10 V, LED ON`, or `… LED off (Live lights it)` while dark. Before Initialize it only edits the rig value. The Camera card shows the same pair once the LED is initialized |
+| **Live** / **Stop** | Live lights the LED at the set intensity, for aiming and focusing with the Camera card's preview next to it; the card shows **LED ON** in red and the Log prints `IR LED ON at 60 % (DAC 1.7 V). 850 nm is invisible: never look into the LED.` Stop switches it off |
 
 - **Only Live lights the LED here.** Initialize and Reinit set the DAC to 0 V, make its
   power-up value 0 and leave the LED **off**, also when it was lit. The Camera card's own Live
-  does not light it (the Experiment tab's camera preview does).
+  does not light it (the Experiment tab's camera preview does), and the Camera card's IR LED
+  row only sets the level.
 - A session takes the LED over: on at START, off at the end. While one runs the card cannot
   light or re-initialize it (the Pi answers *a session is running — the engine owns the IR
   LED*).

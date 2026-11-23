@@ -1175,6 +1175,7 @@ def test_controller(api: PiApi):
         c1, t1 = http_text(f"{base}/setup/{RIG}")
         c2, t2 = http_text(f"{base}/experiment/{RIG}")
         check(c1 == 200 and "/api/monitor_ir_led" in t1 and "renderIrLedControls" in t1
+              and "_camIrLedRowHtml" in t1 and 'class="live-num"' in t1
               and c2 == 200 and "ir_led_error" in t2 and "case 'ir_led'" in t2,
               "the Setup and Experiment pages render with the IR LED code")
 

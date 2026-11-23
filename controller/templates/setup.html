@@ -78,11 +78,12 @@
   .device-field label { margin: 0; font-size: 10px; white-space: nowrap; }
   .live-field { flex-wrap: wrap; }
   .device-field input[type=range] { width: 180px; max-width: 180px; padding: 0; }
-  .live-val { font-size: 11px; min-width: 40px; }
+  .live-unit { font-size: 11px; }
   .live-ack { font-size: 10px; color: #888; }
   .live-note { flex-basis: 100%; font-size: 10px; color: #c90; }
   .device-field input, .device-field select { width: auto; min-width: 60px; max-width: 120px;
     padding: 3px 6px; font-size: 12px; }
+  .device-field input.live-num { width: 64px; }
   /* Geometry param rows (SCREEN/VISUAL SPACE/PROJECTOR): tighter so each fits on one line */
   .geo-row { gap: 6px; }
   .geo-row .device-field input { min-width: 0; width: 76px; }
@@ -1445,9 +1446,12 @@ async function stopEncoderMonitor() {
 }
 
 // ── Live parameters (Device.live_params, e.g. ir_led intensity_pct) ──
-// A slider bound to the rig field (Save Rig persists it) that also sends each new value to the
-// running device through pi_api /api/device_set. Latest value wins: one request in flight per
-// slider, and whatever the slider reads when it returns goes next — no flood while dragging.
+// A slider and a number field bound to the rig field (Save Rig persists it) that also send each
+// new value to the running device through pi_api /api/device_set: the slider while it is dragged,
+// the number field once the value is entered (Enter, Tab, its arrows). Latest value wins: one
+// request in flight per parameter, and whatever was set last when it returns goes next — no flood
+// while dragging. A parameter may be drawn in more than one card (the IR illuminator's intensity:
+// its own card and the Camera card); every copy shows the same value and the same answer.
 
 function _liveParams(name) {
   const dev = (rig && rig.devices && rig.devices[name]) || {};
@@ -1455,32 +1459,49 @@ function _liveParams(name) {
   return (s && s.live_params) || {};
 }
 
-function _liveFieldHtml(name, key, spec, value, label) {
+// label is HTML; note replaces the device's own note (spec.note) when given, '' for none.
+function _liveFieldHtml(name, key, spec, value, label, note) {
   const v = (value === undefined || value === null || value === '')
     ? (spec.default ?? spec.min ?? 0) : value;
-  const unit = spec.unit ? ' ' + spec.unit : '';
-  return `<div class="device-field live-field"><label>${label || key}</label>
-    <input type="range" min="${spec.min ?? 0}" max="${spec.max ?? 100}" step="${spec.step ?? 1}"
-           value="${v}" oninput="liveParamInput('${name}','${key}',this.value)">
-    <span class="live-val" id="live-val-${name}-${key}">${v}${unit}</span>
-    <span class="live-ack" id="live-ack-${name}-${key}"></span>
-    ${spec.note ? `<span class="live-note">${spec.note}</span>` : ''}</div>`;
+  const lim = `min="${spec.min ?? 0}" max="${spec.max ?? 100}" step="${spec.step ?? 1}"`;
+  if (note === undefined) note = spec.note;
+  return `<div class="device-field live-field" data-live="${name}/${key}"><label>${label || key}</label>
+    <input type="range" ${lim} value="${v}" oninput="liveParamInput('${name}','${key}',this.value)">
+    <input type="number" class="live-num" ${lim} value="${v}"
+           onchange="liveParamInput('${name}','${key}',this.value)">
+    ${spec.unit ? `<span class="live-unit">${spec.unit}</span>` : ''}
+    <span class="live-ack"></span>
+    ${note ? `<span class="live-note">${note}</span>` : ''}</div>`;
 }
 
 let liveSend = {};   // 'device/param' -> {busy, pending}
 
+function _liveEls(name, key, sel) {
+  return document.querySelectorAll(`[data-live="${name}/${key}"] ${sel}`);
+}
+
 function _liveAck(name, key, text) {
-  const el = document.getElementById(`live-ack-${name}-${key}`);
-  if (el) el.textContent = text;
+  _liveEls(name, key, '.live-ack').forEach(el => { el.textContent = text; });
+}
+
+// What a typed or dragged value becomes: inside min..max, on the step grid. An emptied or
+// unreadable number field gives null — the value stays what it was.
+function _liveValue(spec, raw) {
+  const lo = spec.min ?? 0, hi = spec.max ?? 100, step = spec.step ?? 1;
+  const x = (raw === '' || raw === null || raw === undefined) ? NaN : Number(raw);
+  if (!isFinite(x)) return null;
+  const v = Math.min(hi, Math.max(lo, lo + Math.round((x - lo) / step) * step));
+  return Number(v.toFixed((String(step).split('.')[1] || '').length));
 }
 
 function liveParamInput(name, key, raw) {
   if (!rig || !rig.devices[name]) return;
-  const v = Number(raw);
-  rig.devices[name][key] = v;                       // Save Rig keeps it
   const spec = _liveParams(name)[key] || {};
-  const valEl = document.getElementById(`live-val-${name}-${key}`);
-  if (valEl) valEl.textContent = v + (spec.unit ? ' ' + spec.unit : '');
+  const typed = _liveValue(spec, raw);
+  const v = typed !== null ? typed : (rig.devices[name][key] ?? spec.default ?? spec.min ?? 0);
+  rig.devices[name][key] = v;                       // Save Rig keeps it
+  _liveEls(name, key, 'input').forEach(el => { if (el.value !== String(v)) el.value = v; });
+  if (typed === null) return;                       // nothing entered: nothing to send
   if ((deviceState[name] || {}).initialized !== true) {
     _liveAck(name, key, 'not initialized: applies on Initialize/Reinit after Save Rig');
     return;
@@ -2847,7 +2868,16 @@ function renderDeviceList() {
       ${renderDeviceCard(name, devices[name], pisReady)}
     </div>`).join('');
 
+  // A camera preview that keeps running goes into the new card as the same <img>. A fresh one opens
+  // another MJPEG stream while the browser still holds the stream of the <img> it replaced (Firefox:
+  // 20 s later it was still open), and at six connections to the controller every request of this
+  // page waits: five re-renders during a preview (IR LED Live / Stop, a device switched on or off)
+  // froze the page.
+  const camWas = el.querySelector('.stream-container img');
   el.innerHTML = `<div class="device-tabs">${tabs}</div><div class="device-panels">${panels}</div>`;
+  const camNow = el.querySelector('.stream-container img');
+  if (camWas && camNow) { camNow.removeAttribute('src'); camNow.replaceWith(camWas); }
+  else if (camWas) camWas.removeAttribute('src');   // the preview ended: close its stream now
   _showDevicePanels();
   if (intMeasure) renderIntPanel();   // re-hydrate an open intensity-cal panel after a re-render
   updateTestPreview();
@@ -3006,6 +3036,24 @@ function _camClampFps() {
   if ((cam.fps || 50) > max) cam.fps = max;
 }
 
+// The Camera card's copy of the IR illuminator's intensity — the slider + number pair of the
+// IR LED card, the same live parameter — there once the rig's ir_led is switched on and
+// initialized. It is the control to turn while watching the preview, so the running stream never
+// locks it. Lighting the LED stays with the IR LED card's Live.
+function _camIrLedRowHtml() {
+  const ir = rig.devices.ir_led;
+  const ds = deviceState.ir_led || {};
+  if (!ir || ir.enabled === false || ds.initialized !== true) return '';
+  const spec = _liveParams('ir_led').intensity_pct || {min: 0, max: 100, step: 1, unit: '%', default: 50};
+  const lit = ds.monitoring;
+  return `
+    <div class="device-controls" style="margin-top:4px" id="cam-ir-led">
+      ${_liveFieldHtml('ir_led', 'intensity_pct', spec, ir.intensity_pct,
+                       lit ? 'IR LED <b style="color:#ef5350">ON</b>' : 'IR LED off',
+                       lit ? '' : 'The IR LED is off: Live on the IR LED card lights it, at this level.')}
+    </div>`;
+}
+
 function renderCameraControls(dev) {
   const modeKey = camModeKey(dev);
   const mode = camMode(dev);
@@ -3108,6 +3156,8 @@ function renderCameraControls(dev) {
                style="width:55px" ${autoExp ? 'disabled' : ''} onchange="onCamExpChange()">
       </div>
     </div>
+    <!-- Row 3b: the IR illuminator's intensity, when the rig has one initialized -->
+    ${_camIrLedRowHtml()}
     ${streaming ? '<div style="font-size:10px; color:#888; margin-top:2px">Stop the stream to change mode / bit-depth / resolution / FPS / bitrate.</div>' : ''}
     <!-- Row 4: experiment live view preset -->
     <div class="device-controls" style="margin-top:4px">
@@ -3398,9 +3448,9 @@ function renderEncoderControls(dev) {
     <div style="font-size:10px; color:#666; margin-top:2px">AS5600 magnetic angle sensor (I2C ${addr}) &mdash; spin the wheel; distance uses wheel &oslash;.</div>`;
 }
 
-// The IR illuminator card: the DAC's I2C address (rig YAML), the intensity slider (a live
-// parameter — Save Rig keeps it, an initialized device gets each new value at once) and Live / Stop.
-// Nothing here lights the LED except Live.
+// The IR illuminator card: the DAC's I2C address (rig YAML), the intensity (slider + number field,
+// a live parameter — Save Rig keeps it, an initialized device gets each new value at once) and
+// Live / Stop. Nothing here lights the LED except Live.
 function renderIrLedControls(dev) {
   if (dev.i2c_address == null) dev.i2c_address = '0x60';     // a freshly added device
   if (dev.i2c_bus == null) dev.i2c_bus = 1;

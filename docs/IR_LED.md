@@ -165,14 +165,18 @@ confirm it stays dark through the boot.
 
 ## The Setup card
 
-**I2C address**, an **Intensity** slider (0–100 %), **Live** / **Stop**. Full description:
-[SETUP_UI.md § IR Illuminator](SETUP_UI.md#ir-illuminator).
+**I2C address**, the **Intensity** (a slider and a number field, 0–100 %), **Live** / **Stop**.
+Full description: [SETUP_UI.md § IR Illuminator](SETUP_UI.md#ir-illuminator).
 
-- **Live** lights the LED at the slider's value (*LED ON* in red on the card) and the Log prints
+- **Live** lights the LED at the set intensity (*LED ON* in red on the card) and the Log prints
   `IR LED ON at 60 % (DAC 1.7 V). 850 nm is invisible: never look into the LED.`
-- The slider is a **live parameter**: while lit, a move is written to the DAC at once
-  (`/api/device_set`; the card answers e.g. `80 % = 2.10 V, LED ON`). **Save Rig** keeps the
-  value as the rig's `intensity_pct`. Before Initialize the slider only edits the rig value.
+- The intensity is a **live parameter**: while lit, a move of the slider, or a value entered in
+  the number field (Enter, Tab or its arrows), is written to the DAC at once (`/api/device_set`;
+  the card answers e.g. `80 % = 2.10 V, LED ON`). **Save Rig** keeps the value as the rig's
+  `intensity_pct`. Before Initialize the two only edit the rig value.
+- Once the LED is initialized, the **Camera card** carries the same slider and number field
+  (*IR LED ON* / *IR LED off*), also while its preview runs: the level is set where the image
+  is. Lighting the LED stays with this card's Live.
 - **Initialize** and **Reinit** always leave the LED off, also when it was lit.
 - A leader that was not deployed since the port answers 404, and the card says *the pi_api on
   <pi> has no IR LED routes — Deploy this rig.*
@@ -247,7 +251,7 @@ Session(session_dir).ir_led
 | 1 | [Bench bring-up](#bench-bring-up), LED unplugged | `i2cdetect` shows `60`; EEPROM 0 |
 | 2 | Wire the LED and its supply; boot the Pi | LED dark through the boot (check with the camera) |
 | 3 | Setup → Initialize | green dot; check line `MCP4725 0x60 on I2C-1: DAC 0/4095 (0.00 V), EEPROM 0, off, set 50 % = 1.50 V` |
-| 4 | IR card → Live, camera preview next to it | image lit; move the slider through 0 / 50 / 100 % and watch the image, the LED current and the heat sink |
+| 4 | IR card → Live, camera preview next to it | image lit; set 0 / 50 / 100 % (the IR LED row of the Camera card, or the IR card) and watch the image, the LED current and the heat sink |
 | 5 | Stop | image dark |
 | 6 | Sweep the intensity at fixed exposure and gain; note mean image brightness per step | monotonic; if it bends, add a `curve`. Pick the rig's `intensity_pct`, Save Rig |
 | 7 | Live, then **Restart API** on the leader | LED off within a few seconds (pi_api's SIGTERM pass, else its start-up pass) |
